@@ -1,26 +1,14 @@
 """
-scripts/00_get_properties.py
-
 Fetch all Google Search Console properties accessible to the service account.
 """
 
 import _bootstrap  # noqa: F401
 
-from googleapiclient.discovery import build
-
-from apps.gsc.services import cred as gsc_auth
+from apps.gsc.services.cred import get_service
 
 
 def main():
-    credentials = gsc_auth.get_credentials()
-
-    service = build(
-        "searchconsole",
-        "v1",
-        credentials=credentials,
-        cache_discovery=False,
-    )
-
+    service = get_service()
     sites = service.sites().list().execute().get("siteEntry", [])
 
     if not sites:
