@@ -1,23 +1,23 @@
 """
 Service-account credential handling for GSC.
 
-Resolution order (the plan's "shared SA + per-property override"):
-  1. explicit credential_ref  (path to a property-specific key file)
-  2. settings.GSC_SA_KEY_PATH (the shared key)
+One shared service-account key, read from settings.GSC_SA_KEY_PATH (set in .env).
 
 Library rules this module obeys:
   - raises CredentialError, never calls SystemExit (that's the caller's job)
   - never prints, never logs key contents — returns safe metadata only
-  - paths from settings are anchored to BASE_DIR, so cwd doesn't matter
+  - relative paths are anchored to BASE_DIR, so cwd doesn't matter
 """
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from django.conf import settings
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.service_account import Credentials
+from googleapiclient.discovery import build
 
 GSC_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly"
 
@@ -28,19 +28,13 @@ class CredentialError(Exception):
     """Key file missing/malformed, or the token exchange failed."""
 
 
-def resolve_key_path(credential_ref: str | None = None) -> Path:
-    """Pick the key file: explicit override first, then the shared default."""
-    if credential_ref:
-        path = Path(credential_ref)
-    else:
-        default = getattr(settings, "GSC_SA_KEY_PATH", None)
-        if not default:
-            raise CredentialError(
-                "No credential configured: set GSC_SA_KEY_PATH in .env "
-                "or pass credential_ref explicitly."
-            )
-        path = Path(default)
+def _key_path() -> Path:
+    """Path to the key file from settings, checked to exist."""
+    configured = getattr(settings, "GSC_SA_KEY_PATH", None)
+    if not configured:
+        raise CredentialError("No credential configured: set GSC_SA_KEY_PATH in .env.")
 
+    path = Path(configured)
     # relative paths in .env mean "relative to the project root", not to cwd
     if not path.is_absolute():
         path = Path(settings.BASE_DIR) / path
@@ -50,9 +44,9 @@ def resolve_key_path(credential_ref: str | None = None) -> Path:
     return path
 
 
-def key_metadata(credential_ref: str | None = None) -> dict:
+def key_metadata() -> dict:
     """Load the key file and return safe fields. Raises CredentialError if malformed."""
-    path = resolve_key_path(credential_ref)
+    path = _key_path()
     with open(path) as f:
         key = json.load(f)
 
@@ -75,11 +69,9 @@ def key_metadata(credential_ref: str | None = None) -> dict:
     }
 
 
-def get_credentials(
-    credential_ref: str | None = None, scopes: list[str] | None = None
-) -> Credentials:
+def get_credentials(scopes: list[str] | None = None) -> Credentials:
     """Build credentials from the key file. No network until refresh/build()."""
-    path = resolve_key_path(credential_ref)
+    path = _key_path()
     try:
         return Credentials.from_service_account_file(
             str(path), scopes=scopes or [GSC_SCOPE]
@@ -109,3 +101,14 @@ def _hint_for(msg: str) -> str:
     if "invalid_client" in msg:
         return "Service account deleted or disabled in the Cloud Console."
     return "Check system clock (skew breaks JWT iat/exp) and network."
+
+
+@lru_cache(maxsize=1)
+def get_service():
+    """Authenticated Search Console client, built once per process."""
+    return build(
+        "searchconsole",
+        "v1",
+        credentials=get_credentials(),
+        cache_discovery=False,
+    )

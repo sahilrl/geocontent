@@ -1,6 +1,4 @@
 """
-scripts/02_page_analytics_data.py
-
 Usage:
     python scripts/02_page_analytics_data.py sc-domain:example.com
     python scripts/02_page_analytics_data.py sc-domain:example.com --days 28 --limit 50
@@ -13,9 +11,7 @@ import argparse
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
-from googleapiclient.discovery import build
-
-from apps.gsc.services import cred as gsc_auth
+from apps.gsc.services.cred import get_service
 
 PAGE_SIZE = 25_000  # API max rows per request
 FINAL_LAG_DAYS = 3  # GSC data takes ~2-3 days to finalize
@@ -97,12 +93,7 @@ def metrics(r):
 
 def main():
     args = parse_args()
-    service = build(
-        "searchconsole",
-        "v1",
-        credentials=gsc_auth.get_credentials(),
-        cache_discovery=False,
-    )
+    service = get_service()
 
     end = date.today() - timedelta(days=FINAL_LAG_DAYS)
     start = end - timedelta(days=args.days - 1)
