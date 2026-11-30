@@ -4,12 +4,11 @@ Fetch all Google Search Console properties accessible to the service account.
 
 import _bootstrap  # noqa: F401
 
-from apps.gsc.services.cred import get_service
+from apps.gsc.services.sync import list_site_entries
 
 
 def main():
-    service = get_service()
-    sites = service.sites().list().execute().get("siteEntry", [])
+    sites = list_site_entries()
 
     if not sites:
         raise SystemExit(

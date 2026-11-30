@@ -33,7 +33,7 @@ class GscProperty(models.Model):
 
     site_url = models.CharField(max_length=512, unique=True)  # "sc-domain:example.com" or "https://example.com/"
     earliest_available_date = models.DateField(null=True, blank=True)
-    is_active = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=False)  # inactive until an admin verifies & activates
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
