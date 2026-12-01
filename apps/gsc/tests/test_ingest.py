@@ -6,11 +6,9 @@ from django.core.management.base import CommandError
 from django.test import TestCase
 from googleapiclient.errors import HttpError
 
-from apps.gsc.ingest.base import gsc_today
+from apps.gsc.ingest.base import FINAL_LAG_DAYS as FINAL_LAG, gsc_today
 from apps.gsc.models import GscProperty, IngestionLog, Page, PageDailyRow
 from apps.gsc.models.base import md5
-
-FINAL_LAG = 3  # keep in step with ingest.base.FINAL_LAG_DAYS
 
 
 class _FakeResp:
