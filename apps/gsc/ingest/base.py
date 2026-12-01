@@ -1,0 +1,96 @@
+"""
+Shared machinery for GSC ingestion: the Report plug point, GSC pagination, the
+cross-process run lock, and earliest-date discovery.
+
+Each report (pages, queries, totals, …) subclasses Report and is registered in
+apps/gsc/ingest/__init__.py; the gsc_ingest command drives them all the same way.
+"""
+
+from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from datetime import date, timedelta
+
+from django.db import connection
+from django.utils import timezone
+
+from apps.gsc.models import GscProperty, IngestionLog, SearchType
+
+PAGE_SIZE = 25_000          # GSC rowLimit ceiling per request
+ROW_CAP = 50_000            # GSC exposes at most 50k rows/day/search-type; beyond this the tail is lost
+FINAL_LAG_DAYS = 3          # GSC finalizes a day ~3 days later; never fetch more recent days
+MAX_LOOKBACK_DAYS = 480     # stay inside GSC's rolling 16-month window when probing for the first date
+_LOCK_KEY = 0x6773_6301     # fixed key for pg_advisory_lock ("gsc" + 1)
+
+
+def query_all(service, site_url: str, body: dict) -> list[dict]:
+    """Run one Search Analytics query, paging with startRow until the rows run out."""
+    rows, start = [], 0
+    while True:
+        resp = (
+            service.searchanalytics()
+            .query(siteUrl=site_url, body={**body, "rowLimit": PAGE_SIZE, "startRow": start})
+            .execute(num_retries=5)
+        )
+        batch = resp.get("rows", [])
+        rows.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            return rows
+        start += PAGE_SIZE
+
+
+@contextmanager
+def ingest_lock():
+    """Hold a Postgres advisory lock so two runs never overlap. No-op off Postgres (e.g. test sqlite)."""
+    if connection.vendor != "postgresql":
+        yield True
+        return
+    with connection.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(%s)", [_LOCK_KEY])
+        acquired = cur.fetchone()[0]
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            with connection.cursor() as cur:
+                cur.execute("SELECT pg_advisory_unlock(%s)", [_LOCK_KEY])
+
+
+def ensure_earliest_date(service, prop: GscProperty) -> date | None:
+    """Return prop.earliest_available_date, discovering and storing it on first need.
+
+    GSC has no endpoint for the first date with data, so probe the date dimension across the
+    16-month window and take the minimum. Returns None if the property has no data at all.
+    """
+    if prop.earliest_available_date:
+        return prop.earliest_available_date
+
+    today = timezone.localdate()
+    rows = query_all(service, prop.site_url, {
+        "startDate": (today - timedelta(days=MAX_LOOKBACK_DAYS)).isoformat(),
+        "endDate": (today - timedelta(days=FINAL_LAG_DAYS)).isoformat(),
+        "type": "web",
+        "dataState": "final",
+        "dimensions": ["date"],
+    })
+    if not rows:
+        return None
+
+    earliest = min(date.fromisoformat(row["keys"][0]) for row in rows)
+    prop.earliest_available_date = earliest
+    prop.save(update_fields=["earliest_available_date", "updated_at"])
+    return earliest
+
+
+class Report(ABC):
+    """One GSC report. Fetch is a pure API read; persist replaces a day's rows in the DB."""
+
+    report: IngestionLog.Report
+    search_type: str = SearchType.WEB
+
+    @abstractmethod
+    def fetch(self, service, site_url: str, day: date) -> list[dict]:
+        """Raw GSC rows for a single finalized day."""
+
+    @abstractmethod
+    def persist(self, prop: GscProperty, day: date, rows: list[dict]) -> None:
+        """Replace this day's rows for this property with `rows`."""
