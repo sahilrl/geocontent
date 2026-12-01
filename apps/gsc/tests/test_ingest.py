@@ -63,6 +63,7 @@ class FakeGSC:
 
 
 def run_ingest(fake, **opts):
+    opts.setdefault("report", ["pages"])
     with mock.patch("apps.gsc.management.commands.gsc_ingest.get_service", return_value=fake):
         call_command("gsc_ingest", **opts)
 
