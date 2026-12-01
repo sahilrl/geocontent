@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from django.db import connection
 
-from apps.gsc.models import GscProperty, IngestionLog, SearchType
+from apps.gsc.models import GscProperty, IngestionLog, Page, SearchType, md5
 
 PAGE_SIZE = 25_000          # GSC rowLimit ceiling per request
 ROW_CAP = 50_000            # GSC exposes at most 50k rows/day/search-type; beyond this the tail is lost
@@ -88,6 +88,27 @@ def ensure_earliest_date(service, prop: GscProperty) -> date | None:
     prop.earliest_available_date = earliest
     prop.save(update_fields=["earliest_available_date", "updated_at"])
     return earliest
+
+
+def upsert_pages(prop: GscProperty, urls: set[str]) -> dict[str, int]:
+    """Create any missing Page rows for `prop` and return {url_hash: page_id} for all `urls`."""
+    hashes = {url: md5(url) for url in urls}
+    known = set(
+        Page.objects.filter(property=prop, url_hash__in=hashes.values())
+        .values_list("url_hash", flat=True)
+    )
+    # bulk_create bypasses Page.save(), so url_hash is set here by hand.
+    missing = [
+        Page(property=prop, url=url, url_hash=h)
+        for url, h in hashes.items() if h not in known
+    ]
+    if missing:
+        Page.objects.bulk_create(missing, ignore_conflicts=True)
+
+    return dict(
+        Page.objects.filter(property=prop, url_hash__in=hashes.values())
+        .values_list("url_hash", "id")
+    )
 
 
 class Report(ABC):
