@@ -15,7 +15,9 @@ from django.utils import timezone
 from googleapiclient.errors import HttpError
 
 from apps.gsc.ingest import REPORTS
-from apps.gsc.ingest.base import FINAL_LAG_DAYS, ROW_CAP, Report, ensure_earliest_date, gsc_today, ingest_lock
+from apps.gsc.ingest.base import (
+    FINAL_LAG_DAYS, MAX_LOOKBACK_DAYS, ROW_CAP, Report, ensure_earliest_date, gsc_today, ingest_lock,
+)
 from apps.gsc.models import GscProperty, IngestionLog
 from apps.gsc.services.cred import get_service
 
@@ -78,7 +80,13 @@ class Command(BaseCommand):
             log.info("gsc_ingest_no_data", property=prop.site_url)
             return 0
 
-        start = max(earliest, opts["since"]) if opts["since"] else earliest
+        # GSC serves only a rolling ~16-month window. Never walk days older than it, even when a
+        # once-discovered earliest_available_date has since aged out, or each run re-checks
+        # hundreds of long-dead days without end.
+        window_start = gsc_today() - timedelta(days=MAX_LOOKBACK_DAYS)
+        start = max(earliest, window_start)
+        if opts["since"]:
+            start = max(start, opts["since"])
         failures = 0
         try:
             for report in reports:
