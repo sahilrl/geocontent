@@ -1,3 +1,4 @@
+import structlog
 from django.contrib import admin, messages
 from django.shortcuts import redirect
 from django.urls import path
@@ -6,6 +7,8 @@ from googleapiclient.errors import HttpError
 from apps.gsc.models import GscProperty
 from apps.gsc.services import sync as sync_service
 from apps.gsc.services.cred import CredentialError
+
+log = structlog.get_logger(__name__)
 
 
 @admin.register(GscProperty)
@@ -36,8 +39,10 @@ class GscPropertyAdmin(admin.ModelAdmin):
         try:
             result = sync_service.sync_properties()
         except CredentialError as exc:
+            log.error("gsc_sync_failed", reason="credentials", error=str(exc))
             self.message_user(request, f"GSC credentials error: {exc}", level=messages.ERROR)
         except HttpError as exc:
+            log.error("gsc_sync_failed", reason="api", error=str(exc))
             self.message_user(request, f"GSC API error: {exc}", level=messages.ERROR)
         else:
             self.message_user(
@@ -53,6 +58,7 @@ class GscPropertyAdmin(admin.ModelAdmin):
         try:
             live = sync_service.fetch_accessible_site_urls()
         except (CredentialError, HttpError) as exc:
+            log.error("gsc_activate_failed", error=str(exc))
             self.message_user(request, f"Could not reach GSC: {exc}", level=messages.ERROR)
             return
 
@@ -66,6 +72,7 @@ class GscPropertyAdmin(admin.ModelAdmin):
             else:
                 refused.append(prop.site_url)
 
+        log.info("gsc_properties_activated", activated=len(activated), refused=len(refused))
         if activated:
             self.message_user(
                 request, f"Activated {len(activated)} property(ies).", level=messages.SUCCESS

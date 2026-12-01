@@ -10,10 +10,13 @@ kept and forced inactive, never hard-deleted.
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+import structlog
 from django.db import transaction
 
 from apps.gsc.models import GscProperty
 from apps.gsc.services.cred import get_service
+
+log = structlog.get_logger(__name__)
 
 
 class PermissionLevel(StrEnum):
@@ -75,4 +78,10 @@ def sync_properties(service=None) -> SyncResult:
             prop.save(update_fields=["is_active", "updated_at"])
             result.deactivated.append(site_url)
 
+    log.info(
+        "gsc_properties_synced",
+        accessible=result.accessible,
+        created=len(result.created),
+        deactivated=len(result.deactivated),
+    )
     return result
