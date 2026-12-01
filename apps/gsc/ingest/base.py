@@ -91,7 +91,7 @@ def ensure_earliest_date(service, prop: GscProperty) -> date | None:
 
 
 def upsert_pages(prop: GscProperty, urls: set[str]) -> dict[str, int]:
-    """Create any missing Page rows for `prop` and return {url_hash: page_id} for all `urls`."""
+    """Create any missing Page rows for `prop` and return {url: page_id} for all `urls`."""
     hashes = {url: md5(url) for url in urls}
     known = set(
         Page.objects.filter(property=prop, url_hash__in=hashes.values())
@@ -105,10 +105,12 @@ def upsert_pages(prop: GscProperty, urls: set[str]) -> dict[str, int]:
     if missing:
         Page.objects.bulk_create(missing, ignore_conflicts=True)
 
-    return dict(
+    id_by_hash = dict(
         Page.objects.filter(property=prop, url_hash__in=hashes.values())
         .values_list("url_hash", "id")
     )
+    # Key by url so callers don't hash each url a second time on the hot path.
+    return {url: id_by_hash[h] for url, h in hashes.items()}
 
 
 class Report(ABC):

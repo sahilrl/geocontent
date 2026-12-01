@@ -36,7 +36,7 @@ class QueriesReport(Report):
         now = timezone.now()
         SearchAnalyticsRow.objects.bulk_create([
             SearchAnalyticsRow(
-                page_id=page_id[md5(url)],
+                page_id=page_id[url],
                 data_date=day,
                 search_type=self.search_type,
                 query=query,
