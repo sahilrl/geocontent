@@ -4,12 +4,19 @@ from unittest import mock
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
+from googleapiclient.errors import HttpError
 
 from apps.gsc.ingest.base import gsc_today
 from apps.gsc.models import GscProperty, IngestionLog, Page, PageDailyRow
 from apps.gsc.models.base import md5
 
 FINAL_LAG = 3  # keep in step with ingest.base.FINAL_LAG_DAYS
+
+
+class _FakeResp:
+    def __init__(self, status):
+        self.status = status
+        self.reason = "Error"
 
 
 def date_row(day: date):
@@ -24,10 +31,11 @@ def page_row(url, country="usa", device="DESKTOP", clicks=5, impressions=100, po
 class FakeGSC:
     """Fake Search Console client. Routes queries by `dimensions`; a second page (startRow>0) is empty."""
 
-    def __init__(self, date_rows=None, page_rows=None, fail=False):
+    def __init__(self, date_rows=None, page_rows=None, fail=False, http_status=None):
         self.date_rows = date_rows or []
         self.page_rows = page_rows or []
         self.fail = fail
+        self.http_status = http_status
         self.page_fetches = 0
 
     def searchanalytics(self):
@@ -46,6 +54,8 @@ class FakeGSC:
             return {"rows": self.date_rows}
         if dims == ["page", "country", "device"]:
             self.page_fetches += 1
+            if self.http_status:
+                raise HttpError(_FakeResp(self.http_status), b"{}")
             if self.fail:
                 raise RuntimeError("boom")
             return {"rows": self.page_rows}
@@ -134,6 +144,18 @@ class IngestPagesTests(TestCase):
 
         self.assertEqual(fake.page_fetches, 0)
         self.assertEqual(IngestionLog.objects.count(), 0)
+
+    def test_access_error_stops_property(self):
+        today = gsc_today()
+        earliest = today - timedelta(days=5)  # several days are in range
+        fake = FakeGSC(date_rows=[date_row(earliest)], page_rows=[page_row("https://x.com/a")],
+                       http_status=403)
+        with self.assertRaises(CommandError):
+            run_ingest(fake)
+
+        self.assertEqual(fake.page_fetches, 1)  # stopped after the first denied day
+        self.assertEqual(IngestionLog.objects.count(), 1)
+        self.assertEqual(IngestionLog.objects.get().status, IngestionLog.Status.ERROR)
 
     def test_days_inside_finalization_lag_not_fetched(self):
         today = gsc_today()

@@ -12,6 +12,7 @@ import structlog
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
+from googleapiclient.errors import HttpError
 
 from apps.gsc.ingest import REPORTS
 from apps.gsc.ingest.base import FINAL_LAG_DAYS, ROW_CAP, Report, ensure_earliest_date, gsc_today, ingest_lock
@@ -19,6 +20,12 @@ from apps.gsc.models import GscProperty, IngestionLog
 from apps.gsc.services.cred import get_service
 
 log = structlog.get_logger(__name__)
+
+_ACCESS_DENIED = frozenset({401, 403})  # auth / permission: the SA can't read this property
+
+
+class StopProperty(Exception):
+    """Raised to abandon the rest of a property's days after an access error."""
 
 
 class Command(BaseCommand):
@@ -53,20 +60,36 @@ class Command(BaseCommand):
 
         failures = 0
         for prop in properties:
+            try:
+                failures += self._ingest_property(service, reports, prop, end, opts)
+            except StopProperty:
+                failures += 1
+                log.warning("gsc_ingest_property_stopped", property=prop.site_url)
+        return failures
+
+    def _ingest_property(self, service, reports: list[Report], prop: GscProperty, end: date, opts) -> int:
+        try:
             earliest = ensure_earliest_date(service, prop)
-            if earliest is None:
-                log.info("gsc_ingest_no_data", property=prop.site_url)
-                continue
-            start = max(earliest, opts["since"]) if opts["since"] else earliest
-            for report in reports:
-                # Load the already-ingested days in one query and skip them in memory, instead of a
-                # get_or_create per day: a run then only touches new (or previously failed) days
-                # rather than re-walking the property's whole history every time. --force ignores it.
-                done = set() if opts["force"] else self._done_days(prop, report, start, end)
-                for day in _daterange(start, end):
-                    if day in done:
-                        continue
-                    failures += self._ingest_day(service, report, prop, day, opts["force"])
+        except HttpError as exc:
+            if exc.resp.status in _ACCESS_DENIED:
+                raise StopProperty from exc
+            log.error("gsc_ingest_property_failed", property=prop.site_url, error=str(exc))
+            return 1
+        if earliest is None:
+            log.info("gsc_ingest_no_data", property=prop.site_url)
+            return 0
+
+        start = max(earliest, opts["since"]) if opts["since"] else earliest
+        failures = 0
+        for report in reports:
+            # Load the already-ingested days in one query and skip them in memory, instead of a
+            # get_or_create per day: a run then only touches new (or previously failed) days
+            # rather than re-walking the property's whole history every time. --force ignores it.
+            done = set() if opts["force"] else self._done_days(prop, report, start, end)
+            for day in _daterange(start, end):
+                if day in done:
+                    continue
+                failures += self._ingest_day(service, report, prop, day, opts["force"])
         return failures
 
     def _done_days(self, prop: GscProperty, report: Report, start: date, end: date) -> set[date]:
@@ -103,18 +126,26 @@ class Command(BaseCommand):
                 ilog.save(update_fields=[
                     "status", "row_count", "hit_row_cap", "finished_at", "updated_at",
                 ])
+        except HttpError as exc:
+            self._record_error(ilog, prop, report, day, exc)
+            if exc.resp.status in _ACCESS_DENIED:  # stop hammering a property we can't read
+                raise StopProperty from exc
+            return 1
         except Exception as exc:  # record and keep going; the run exits non-zero at the end
-            ilog.status = IngestionLog.Status.ERROR
-            ilog.error_message = str(exc)
-            ilog.finished_at = timezone.now()
-            ilog.save(update_fields=["status", "error_message", "finished_at", "updated_at"])
-            log.error("gsc_ingest_failed", property=prop.site_url, report=str(report.report),
-                      date=day.isoformat(), error=str(exc))
+            self._record_error(ilog, prop, report, day, exc)
             return 1
 
         log.info("gsc_ingest_day", property=prop.site_url, report=str(report.report),
                  date=day.isoformat(), rows=ilog.row_count, hit_row_cap=hit_cap)
         return 0
+
+    def _record_error(self, ilog: IngestionLog, prop, report, day, exc) -> None:
+        ilog.status = IngestionLog.Status.ERROR
+        ilog.error_message = str(exc)
+        ilog.finished_at = timezone.now()
+        ilog.save(update_fields=["status", "error_message", "finished_at", "updated_at"])
+        log.error("gsc_ingest_failed", property=prop.site_url, report=str(report.report),
+                  date=day.isoformat(), error=str(exc))
 
 
 def _daterange(start: date, end: date):
