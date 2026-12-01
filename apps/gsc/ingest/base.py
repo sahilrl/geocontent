@@ -18,7 +18,7 @@ from apps.gsc.models import GscProperty, IngestionLog, Page, SearchType, md5
 PAGE_SIZE = 25_000          # GSC rowLimit ceiling per request
 ROW_CAP = 50_000            # GSC exposes at most 50k rows/day/search-type; beyond this the tail is lost
 FINAL_LAG_DAYS = 3          # GSC finalizes a day ~3 days later; never fetch more recent days
-MAX_LOOKBACK_DAYS = 480     # stay inside GSC's rolling 16-month window when probing for the first date
+MAX_LOOKBACK_DAYS = 495     # cover GSC's full rolling 16-month window when probing for the first date
 _LOCK_KEY = 0x6773_6301     # fixed key for pg_advisory_lock ("gsc" + 1)
 
 # GSC buckets its date dimension in Pacific Time (PST/PDT), not the server's timezone. Use the
