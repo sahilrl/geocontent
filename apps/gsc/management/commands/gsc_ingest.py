@@ -14,7 +14,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.gsc.ingest import REPORTS
-from apps.gsc.ingest.base import FINAL_LAG_DAYS, ROW_CAP, Report, ensure_earliest_date, ingest_lock
+from apps.gsc.ingest.base import FINAL_LAG_DAYS, ROW_CAP, Report, ensure_earliest_date, gsc_today, ingest_lock
 from apps.gsc.models import GscProperty, IngestionLog
 from apps.gsc.services.cred import get_service
 
@@ -48,7 +48,7 @@ class Command(BaseCommand):
         if opts["site_url"]:
             properties = properties.filter(site_url=opts["site_url"])
 
-        hard_end = timezone.localdate() - timedelta(days=FINAL_LAG_DAYS)
+        hard_end = gsc_today() - timedelta(days=FINAL_LAG_DAYS)
         end = min(hard_end, opts["until"]) if opts["until"] else hard_end
 
         failures = 0
@@ -59,9 +59,25 @@ class Command(BaseCommand):
                 continue
             start = max(earliest, opts["since"]) if opts["since"] else earliest
             for report in reports:
+                # Load the already-ingested days in one query and skip them in memory, instead of a
+                # get_or_create per day: a run then only touches new (or previously failed) days
+                # rather than re-walking the property's whole history every time. --force ignores it.
+                done = set() if opts["force"] else self._done_days(prop, report, start, end)
                 for day in _daterange(start, end):
+                    if day in done:
+                        continue
                     failures += self._ingest_day(service, report, prop, day, opts["force"])
         return failures
+
+    def _done_days(self, prop: GscProperty, report: Report, start: date, end: date) -> set[date]:
+        """Days in [start, end] already ingested successfully for this property/report/search type."""
+        return set(
+            IngestionLog.objects.filter(
+                property=prop, report=report.report, search_type=report.search_type,
+                status=IngestionLog.Status.SUCCESS,
+                data_date__gte=start, data_date__lte=end,
+            ).values_list("data_date", flat=True)
+        )
 
     def _ingest_day(self, service, report: Report, prop: GscProperty, day: date, force: bool) -> int:
         ilog, _ = IngestionLog.objects.get_or_create(

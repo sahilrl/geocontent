@@ -4,8 +4,8 @@ from unittest import mock
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
-from django.utils import timezone
 
+from apps.gsc.ingest.base import gsc_today
 from apps.gsc.models import GscProperty, IngestionLog, Page, PageDailyRow
 from apps.gsc.models.base import md5
 
@@ -59,7 +59,7 @@ def run_ingest(fake, **opts):
 
 class IngestPagesTests(TestCase):
     def setUp(self):
-        self.day = timezone.localdate() - timedelta(days=FINAL_LAG)
+        self.day = gsc_today() - timedelta(days=FINAL_LAG)
         self.prop = GscProperty.objects.create(site_url="sc-domain:x.com", is_active=True)
 
     def test_ingests_pages_and_fills_earliest_date(self):
@@ -136,7 +136,7 @@ class IngestPagesTests(TestCase):
         self.assertEqual(IngestionLog.objects.count(), 0)
 
     def test_days_inside_finalization_lag_not_fetched(self):
-        today = timezone.localdate()
+        today = gsc_today()
         earliest = today - timedelta(days=5)
         fake = FakeGSC(date_rows=[date_row(earliest)], page_rows=[page_row("https://x.com/a")])
         run_ingest(fake, until=today)  # upper bound still clamped to today - FINAL_LAG

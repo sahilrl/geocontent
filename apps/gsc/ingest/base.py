@@ -8,10 +8,10 @@ apps/gsc/ingest/__init__.py; the gsc_ingest command drives them all the same way
 
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from django.db import connection
-from django.utils import timezone
 
 from apps.gsc.models import GscProperty, IngestionLog, SearchType
 
@@ -20,6 +20,15 @@ ROW_CAP = 50_000            # GSC exposes at most 50k rows/day/search-type; beyo
 FINAL_LAG_DAYS = 3          # GSC finalizes a day ~3 days later; never fetch more recent days
 MAX_LOOKBACK_DAYS = 480     # stay inside GSC's rolling 16-month window when probing for the first date
 _LOCK_KEY = 0x6773_6301     # fixed key for pg_advisory_lock ("gsc" + 1)
+
+# GSC buckets its date dimension in Pacific Time (PST/PDT), not the server's timezone. Use the
+# IANA zone, not a fixed offset, so the PST<->PDT (DST) switch is handled for us per date.
+GSC_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def gsc_today() -> date:
+    """Today in GSC's reporting timezone (Pacific), so day boundaries line up with GSC's."""
+    return datetime.now(GSC_TZ).date()
 
 
 def query_all(service, site_url: str, body: dict) -> list[dict]:
@@ -64,7 +73,7 @@ def ensure_earliest_date(service, prop: GscProperty) -> date | None:
     if prop.earliest_available_date:
         return prop.earliest_available_date
 
-    today = timezone.localdate()
+    today = gsc_today()
     rows = query_all(service, prop.site_url, {
         "startDate": (today - timedelta(days=MAX_LOOKBACK_DAYS)).isoformat(),
         "endDate": (today - timedelta(days=FINAL_LAG_DAYS)).isoformat(),
