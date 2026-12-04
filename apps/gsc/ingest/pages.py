@@ -5,7 +5,7 @@ from datetime import date
 from django.utils import timezone
 
 from apps.gsc.ingest.base import Report, query_all, upsert_pages
-from apps.gsc.models import DataState, GscProperty, IngestionLog, PageDailyRow, SearchType, md5
+from apps.gsc.models import DataState, GscProperty, IngestionLog, PageDailyRow, SearchType
 
 
 class PagesReport(Report):
@@ -32,7 +32,7 @@ class PagesReport(Report):
         now = timezone.now()
         PageDailyRow.objects.bulk_create([
             PageDailyRow(
-                page_id=page_id[md5(url)],
+                page_id=page_id[url],
                 data_date=day,
                 search_type=self.search_type,
                 country=country,

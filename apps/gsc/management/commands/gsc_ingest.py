@@ -15,7 +15,9 @@ from django.utils import timezone
 from googleapiclient.errors import HttpError
 
 from apps.gsc.ingest import REPORTS
-from apps.gsc.ingest.base import FINAL_LAG_DAYS, ROW_CAP, Report, ensure_earliest_date, gsc_today, ingest_lock
+from apps.gsc.ingest.base import (
+    FINAL_LAG_DAYS, INGEST_WINDOW_DAYS, ROW_CAP, Report, ensure_earliest_date, gsc_today, ingest_lock,
+)
 from apps.gsc.models import GscProperty, IngestionLog
 from apps.gsc.services.cred import get_service
 
@@ -58,38 +60,60 @@ class Command(BaseCommand):
         hard_end = gsc_today() - timedelta(days=FINAL_LAG_DAYS)
         end = min(hard_end, opts["until"]) if opts["until"] else hard_end
 
+        window_start = gsc_today() - timedelta(days=INGEST_WINDOW_DAYS)
+        if (opts["since"] and opts["since"] < window_start) or (opts["until"] and opts["until"] < window_start):
+            msg = (f"--since/--until reach before GSC's ingest window; days before "
+                   f"{window_start.isoformat()} are skipped.")
+            log.warning("gsc_ingest_range_clamped", window_start=window_start.isoformat())
+            self.stderr.write(msg)
+
         failures = 0
         for prop in properties:
             try:
-                failures += self._ingest_property(service, reports, prop, end, opts)
-            except StopProperty:
+                failures += self._ingest_property(service, reports, prop, window_start, end, opts)
+            except Exception as exc:  # one property's surprise error must not sink the others
+                log.error("gsc_ingest_property_failed", property=prop.site_url, error=str(exc))
                 failures += 1
-                log.warning("gsc_ingest_property_stopped", property=prop.site_url)
         return failures
 
-    def _ingest_property(self, service, reports: list[Report], prop: GscProperty, end: date, opts) -> int:
+    def _ingest_property(
+        self, service, reports: list[Report], prop: GscProperty, window_start: date, end: date, opts,
+    ) -> int:
         try:
             earliest = ensure_earliest_date(service, prop)
         except HttpError as exc:
+            # No day/report context yet, so property-level events stay in structlog (like no-data
+            # and stopped below), not the per-task IngestionLog ledger.
             if exc.resp.status in _ACCESS_DENIED:
-                raise StopProperty from exc
-            log.error("gsc_ingest_property_failed", property=prop.site_url, error=str(exc))
+                log.warning("gsc_ingest_property_stopped", property=prop.site_url)
+            else:
+                log.error("gsc_ingest_property_failed", property=prop.site_url, error=str(exc))
             return 1
         if earliest is None:
             log.info("gsc_ingest_no_data", property=prop.site_url)
             return 0
 
-        start = max(earliest, opts["since"]) if opts["since"] else earliest
+        # GSC serves only a rolling ~16-month window. Never walk days older than it, even when a
+        # once-discovered earliest_available_date has since aged out: those days come back empty,
+        # and persisting that would wipe stored history or log false zero-row successes.
+        start = max(earliest, window_start)
+        if opts["since"]:
+            start = max(start, opts["since"])
         failures = 0
-        for report in reports:
-            # Load the already-ingested days in one query and skip them in memory, instead of a
-            # get_or_create per day: a run then only touches new (or previously failed) days
-            # rather than re-walking the property's whole history every time. --force ignores it.
-            done = set() if opts["force"] else self._done_days(prop, report, start, end)
-            for day in _daterange(start, end):
-                if day in done:
-                    continue
-                failures += self._ingest_day(service, report, prop, day, opts["force"])
+        try:
+            for report in reports:
+                # Load the already-ingested days in one query and skip them in memory, instead of a
+                # get_or_create per day: a run then only touches new (or previously failed) days
+                # rather than re-walking the property's whole history every time. --force ignores it.
+                done = set() if opts["force"] else self._done_days(prop, report, start, end)
+                for day in _daterange(start, end):
+                    if day in done:
+                        continue
+                    failures += self._ingest_day(service, report, prop, day, opts["force"])
+        except StopProperty:
+            # Access error mid-run: keep the failures already counted, add this day, stop here.
+            failures += 1
+            log.warning("gsc_ingest_property_stopped", property=prop.site_url)
         return failures
 
     def _done_days(self, prop: GscProperty, report: Report, start: date, end: date) -> set[date]:
