@@ -19,6 +19,10 @@ PAGE_SIZE = 25_000          # GSC rowLimit ceiling per request
 ROW_CAP = 50_000            # GSC exposes at most 50k rows/day/search-type; beyond this the tail is lost
 FINAL_LAG_DAYS = 3          # GSC finalizes a day ~3 days later; never fetch more recent days
 MAX_LOOKBACK_DAYS = 495     # cover GSC's full rolling 16-month window when probing for the first date
+# Oldest day ingestion will walk. GSC's 16-month window is ~485-487 days, so the probe's 495 would
+# reach days GSC no longer serves: they come back empty, and persist() would wipe their stored rows
+# (on --force or a retry) or log false zero-row successes. Stay safely inside the window instead.
+INGEST_WINDOW_DAYS = 480
 _LOCK_KEY = 0x6773_6301     # fixed key for pg_advisory_lock ("gsc" + 1)
 
 # GSC buckets its date dimension in Pacific Time (PST/PDT), not the server's timezone. Use the
@@ -109,6 +113,11 @@ def upsert_pages(prop: GscProperty, urls: set[str]) -> dict[str, int]:
         Page.objects.filter(property=prop, url_hash__in=hashes.values())
         .values_list("url_hash", "id")
     )
+    lost = [url for url, h in hashes.items() if h not in id_by_hash]
+    if lost:
+        # ignore_conflicts can skip a row for a reason other than "already exists" (another
+        # constraint, or a concurrent delete); fail with the url instead of a bare KeyError.
+        raise RuntimeError(f"Page rows missing after upsert for {prop.site_url}: {lost[:5]}")
     # Key by url so callers don't hash each url a second time on the hot path.
     return {url: id_by_hash[h] for url, h in hashes.items()}
 

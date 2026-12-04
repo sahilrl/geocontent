@@ -16,7 +16,7 @@ from googleapiclient.errors import HttpError
 
 from apps.gsc.ingest import REPORTS
 from apps.gsc.ingest.base import (
-    FINAL_LAG_DAYS, MAX_LOOKBACK_DAYS, ROW_CAP, Report, ensure_earliest_date, gsc_today, ingest_lock,
+    FINAL_LAG_DAYS, INGEST_WINDOW_DAYS, ROW_CAP, Report, ensure_earliest_date, gsc_today, ingest_lock,
 )
 from apps.gsc.models import GscProperty, IngestionLog
 from apps.gsc.services.cred import get_service
@@ -60,12 +60,25 @@ class Command(BaseCommand):
         hard_end = gsc_today() - timedelta(days=FINAL_LAG_DAYS)
         end = min(hard_end, opts["until"]) if opts["until"] else hard_end
 
+        window_start = gsc_today() - timedelta(days=INGEST_WINDOW_DAYS)
+        if (opts["since"] and opts["since"] < window_start) or (opts["until"] and opts["until"] < window_start):
+            msg = (f"--since/--until reach before GSC's ingest window; days before "
+                   f"{window_start.isoformat()} are skipped.")
+            log.warning("gsc_ingest_range_clamped", window_start=window_start.isoformat())
+            self.stderr.write(msg)
+
         failures = 0
         for prop in properties:
-            failures += self._ingest_property(service, reports, prop, end, opts)
+            try:
+                failures += self._ingest_property(service, reports, prop, window_start, end, opts)
+            except Exception as exc:  # one property's surprise error must not sink the others
+                log.error("gsc_ingest_property_failed", property=prop.site_url, error=str(exc))
+                failures += 1
         return failures
 
-    def _ingest_property(self, service, reports: list[Report], prop: GscProperty, end: date, opts) -> int:
+    def _ingest_property(
+        self, service, reports: list[Report], prop: GscProperty, window_start: date, end: date, opts,
+    ) -> int:
         try:
             earliest = ensure_earliest_date(service, prop)
         except HttpError as exc:
@@ -81,9 +94,8 @@ class Command(BaseCommand):
             return 0
 
         # GSC serves only a rolling ~16-month window. Never walk days older than it, even when a
-        # once-discovered earliest_available_date has since aged out, or each run re-checks
-        # hundreds of long-dead days without end.
-        window_start = gsc_today() - timedelta(days=MAX_LOOKBACK_DAYS)
+        # once-discovered earliest_available_date has since aged out: those days come back empty,
+        # and persisting that would wipe stored history or log false zero-row successes.
         start = max(earliest, window_start)
         if opts["since"]:
             start = max(start, opts["since"])
