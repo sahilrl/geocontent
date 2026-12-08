@@ -109,5 +109,5 @@ class Command(BaseCommand):
                 continue
             w(f"\n  {B(bucket).label}")
             for r in rows[:top]:
-                gain = f" · ~{r.gain:,.0f} clicks to gain" if r.gain else ""
+                gain = f" · {r.gain_text} to gain" if r.gain_text else ""
                 w(f"    {r.url}\n      {r.verdict.reason}{gain}")

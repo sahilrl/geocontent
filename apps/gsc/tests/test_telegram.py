@@ -59,11 +59,16 @@ class FormatTests(SimpleTestCase):
         self.assertIn("USA", text)
         self.assertIn("3 new issues", text)
         self.assertIn("CTR 2% vs 8%", text)
-        self.assertIn("~40 more clicks if fixed", text)
+        self.assertIn("~40 clicks more if fixed", text)
         self.assertIn("Rewrite the title and meta description", text)
         self.assertIn("merge this one into https://x.com/a/", text)  # related page resolved
         self.assertIn("/d/&lt;x&gt;", text)  # HTML escaped
         self.assertLess(text.index("Snippet"), text.index("Striking"))
+
+    def test_gain_under_one_click_not_shown(self):
+        text = report_text([row(1, "/a/", B.STRIKING, gain=0.4), row(2, "/b/", B.STRIKING, gain=1.2)])
+        self.assertNotIn("~0", text)
+        self.assertIn("~1 click more if fixed", text)
 
     def test_only_issues_passed_are_listed(self):
         rows = [row(1, "/a/", B.SNIPPET), row(2, "/b/", B.SNIPPET)]

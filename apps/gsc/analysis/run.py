@@ -45,6 +45,12 @@ class PageResult:
     def url(self) -> str:
         return self.stats.url
 
+    @property
+    def gain_text(self) -> str | None:
+        """"~26 clicks" / "~1 click", or None when the estimate rounds below one click."""
+        n = round(self.gain or 0)
+        return f"~{n:,} click{'s' if n != 1 else ''}" if n >= 1 else None
+
 
 @dataclass
 class PropertyResult:
