@@ -130,3 +130,30 @@ class IngestTotalsTests(TestCase):
         self.assertEqual(fake.total_fetches, 1)  # stopped after the first denied day
         self.assertEqual(IngestionLog.objects.count(), 1)
         self.assertEqual(IngestionLog.objects.get().status, IngestionLog.Status.ERROR)
+
+    def test_failure_recorded_retried_and_nonzero_exit(self):
+        fake = FakeGSC(date_rows=[date_row(self.day)], total_rows=[total_row()], fail=True)
+        with self.assertRaises(CommandError):
+            run_ingest(fake, since=self.day, until=self.day)
+
+        ilog = IngestionLog.objects.get()
+        self.assertEqual(ilog.status, IngestionLog.Status.ERROR)
+        self.assertEqual(ilog.error_message, "boom")
+        self.assertEqual(DailyTotal.objects.count(), 0)
+
+        fake.fail = False  # error day is retried on the next run (not skipped)
+        run_ingest(fake, since=self.day, until=self.day)
+        ilog.refresh_from_db()
+        self.assertEqual(ilog.status, IngestionLog.Status.SUCCESS)
+        self.assertEqual(DailyTotal.objects.count(), 1)
+
+    def test_days_inside_finalization_lag_not_fetched(self):
+        today = gsc_today()
+        earliest = today - timedelta(days=5)
+        fake = FakeGSC(date_rows=[date_row(earliest)], total_rows=[total_row()])
+        run_ingest(fake, until=today)  # upper bound still clamped to today - FINAL_LAG
+
+        dates = set(IngestionLog.objects.values_list("data_date", flat=True))
+        self.assertEqual(max(dates), today - timedelta(days=FINAL_LAG))
+        self.assertNotIn(today - timedelta(days=FINAL_LAG - 1), dates)
+        self.assertEqual(len(dates), 3)  # today-5, today-4, today-3
