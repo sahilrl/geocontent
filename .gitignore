@@ -281,3 +281,6 @@ SanctionListIngestionLog/
 openssl.cnf
 # Django templates are code, not exported reports: keep them despite *.html above.
 !apps/*/templates/**/*.html
+
+# collectstatic output
+staticfiles/
