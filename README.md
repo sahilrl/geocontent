@@ -103,7 +103,7 @@ Each page gets one bucket per run, the first rule that matches:
 
 | Bucket | Rule |
 |---|---|
-| Skipped | Home/about/contact/legal/list pages, a page in its cooldown, a page under 90 days old, or under 100 impressions |
+| Skipped | Home, about, contact, legal and list pages (English or Spanish, any `/en/`-style prefix), URLs with query parameters, a page in its cooldown, a page under 30 days old, or under 30 impressions |
 | Cannibalization | Another page of the site takes a bigger share of a query both rank for (50+ impressions, each page 20%+, both top 30) |
 | Snippet | Page 1, and clicks are below the site's expected CTR by more than chance (z < −2) and by more than 20% |
 | Striking distance | Position 11–30 |
@@ -113,11 +113,41 @@ Each page gets one bucket per run, the first rule that matches:
 Expected CTR is the site's own CTR by position, pulled toward a default curve when the site has
 few impressions. Thresholds and target countries come from the property's `Site` row when it has one.
 
+Page numbers come from the `page_totals` report (page per day, no other dimension). GSC hides rare
+page × country combinations for privacy, which on a small site hides most pages, so the
+page × country table is used only when a `Site` sets target countries.
+
 For `--notify`, set `TELEGRAM_BOT_TOKEN` (from @BotFather) and `TELEGRAM_CHAT_ID` in `.env`.
 A problem (a page staying in one bucket) is posted once; a run with nothing new sends nothing.
 If a page changes bucket, or recovers and later has the problem again, it's posted again.
 After applying a fix by hand, set the page's **locked until** date in Django admin so it isn't
 reported again during the cooldown.
+
+## Production
+
+Set in `.env` (or the service environment):
+
+| Variable | Notes |
+|---|---|
+| `DJANGO_SECRET_KEY` | Required when `DJANGO_DEBUG` is off |
+| `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS` | Host(s) the admin is served on |
+| `DJANGO_BEHIND_TLS_PROXY` | `true` when nginx/Caddy terminates HTTPS in front of gunicorn |
+| `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SECURE_HSTS_SECONDS` | Turn on once HTTPS works |
+| `DB_*`, `GSC_SA_KEY_PATH`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | As in development |
+
+```bash
+uv sync --no-dev
+uv run python manage.py migrate
+uv run python manage.py collectstatic --noinput
+uv run gunicorn config.wsgi --bind 127.0.0.1:8000   # admin, behind a reverse proxy
+```
+
+The daily job (ingest, then diagnose and post new problems) is `deploy/daily.sh`. Run it with the
+systemd timer in `deploy/` (instructions at the top of the `.service` file), or from cron:
+
+```cron
+0 6 * * *  /opt/geocontent/deploy/daily.sh
+```
 
 ## Stack
 
