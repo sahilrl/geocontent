@@ -1,0 +1,16 @@
+# Runs deploy/daily.sh once. Started by geocontent-daily.timer.
+# Adjust User and WorkingDirectory to where the app is installed, then:
+#   sudo cp deploy/geocontent-daily.* /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now geocontent-daily.timer
+[Unit]
+Description=GeoContent daily GSC ingest and diagnosis
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=geocontent
+WorkingDirectory=/opt/geocontent
+ExecStart=/opt/geocontent/deploy/daily.sh
+# The first run backfills ~16 months per property; later runs take seconds.
+TimeoutStartSec=2h
