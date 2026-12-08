@@ -17,7 +17,7 @@ from apps.gsc.analysis.curve import TOP_POSITION, BucketTotals, position_bucket,
 from apps.gsc.analysis.rules import PageStats, Thresholds, Verdict, classify, is_excluded_url
 from apps.gsc.models import (
     PAGE_TOTALS_REPORT, Diagnosis, GscProperty, IngestionLog, Page, PageDailyRow, PageTotalRow,
-    SearchAnalyticsRow, SearchType, Site,
+    SearchAnalyticsRow, SearchType,
 )
 
 STRIKING_TARGET_POSITION = 5  # "if this page reached mid page 1" for the striking click estimate
@@ -61,17 +61,13 @@ class PropertyResult:
 
 
 def resolve_settings(prop: GscProperty) -> Settings:
-    """Thresholds and target countries from the property's Site, if it has exactly one."""
+    """Thresholds and target countries from the property's Site if it has exactly one, else defaults."""
     sites = list(prop.sites.all()[:2])
     if len(sites) == 1:
         s = sites[0]
         return Settings(Thresholds(s.min_impressions, s.min_page_age_days),
                         tuple(c.lower() for c in s.target_countries))
-    return Settings(
-        Thresholds(Site._meta.get_field("min_impressions").default,
-                   Site._meta.get_field("min_page_age_days").default),
-        (),
-    )
+    return Settings(Thresholds(), ())
 
 
 def page_source(countries) -> tuple[type, str]:

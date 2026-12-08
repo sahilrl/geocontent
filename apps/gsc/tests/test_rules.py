@@ -41,9 +41,11 @@ class SkipTests(SimpleTestCase):
         self.assertNotEqual(classify(stats(locked_until=TODAY - timedelta(days=1)), T, TODAY).bucket, B.SKIPPED)
 
     def test_too_new_by_published_date(self):
-        v = classify(stats(published_at=TODAY - timedelta(days=30)), T, TODAY)
+        v = classify(stats(published_at=TODAY - timedelta(days=20)), T, TODAY)
         self.assertEqual(v.bucket, B.SKIPPED)
-        self.assertIn("published 30 days ago", v.reason)
+        self.assertIn("published 20 days ago", v.reason)
+        self.assertNotEqual(classify(stats(published_at=TODAY - timedelta(days=30)), T, TODAY).bucket,
+                            B.SKIPPED)
 
     def test_too_new_by_first_seen_only_after_data_start(self):
         new = stats(first_seen=TODAY - timedelta(days=20), data_start=TODAY - timedelta(days=400))
@@ -53,9 +55,13 @@ class SkipTests(SimpleTestCase):
         self.assertNotEqual(classify(same, T, TODAY).bucket, B.SKIPPED)
 
     def test_too_little_data(self):
-        v = classify(stats(impressions=99, clicks=0), T, TODAY)
+        v = classify(stats(impressions=29, clicks=0), T, TODAY)
         self.assertEqual(v.bucket, B.SKIPPED)
-        self.assertIn("99 impressions", v.reason)
+        self.assertIn("29 impressions, minimum 30", v.reason)
+
+    def test_site_thresholds_override_defaults(self):
+        strict = Thresholds(min_impressions=100, min_page_age_days=90)
+        self.assertEqual(classify(stats(impressions=99, clicks=0), strict, TODAY).bucket, B.SKIPPED)
 
     def test_skip_beats_cannibal(self):
         v = classify(stats(impressions=10), T, TODAY, cannibal=(2, "q"))

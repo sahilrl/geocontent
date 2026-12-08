@@ -38,8 +38,15 @@ _PAGINATION = re.compile(r"/page/\d+/?$")
 
 @dataclass(frozen=True)
 class Thresholds:
-    min_impressions: int = 100
-    min_page_age_days: int = 90
+    """Defaults for properties without a Site row; a Site sets its own.
+
+    Kept low on purpose: the real sites get a few hundred impressions per page in 90 days at
+    best, and young ones have little history. The snippet z-test already guards against noise,
+    so these only screen out pages with next to no data.
+    """
+
+    min_impressions: int = 30
+    min_page_age_days: int = 30
 
 
 @dataclass(frozen=True)
