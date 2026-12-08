@@ -11,7 +11,7 @@ from django.utils import timezone
 from apps.gsc.analysis.rules import PageStats, Thresholds, Verdict
 from apps.gsc.analysis.run import PageResult, PropertyResult, Settings
 from apps.gsc.ingest.base import FINAL_LAG_DAYS, gsc_today
-from apps.gsc.models import Diagnosis, GscProperty, IngestionLog, Page, PageDailyRow, TelegramPost
+from apps.gsc.models import Diagnosis, GscProperty, IngestionLog, Page, PageTotalRow, TelegramPost
 from apps.gsc.notify.telegram import (
     TelegramError, format_report, post_issues, send_message, split_messages,
 )
@@ -133,11 +133,11 @@ class NotifyCommandTests(TestCase):
         end = gsc_today() - timedelta(days=FINAL_LAG_DAYS)
         self.prop = GscProperty.objects.create(site_url="sc-domain:x.com", is_active=True,
                                                earliest_available_date=end)
-        IngestionLog.objects.create(property=self.prop, data_date=end, report="pages", status="success")
+        IngestionLog.objects.create(property=self.prop, data_date=end, report="page_totals", status="success")
         IngestionLog.objects.create(property=self.prop, data_date=end, report="queries", status="success")
         page = Page.objects.create(property=self.prop, url="https://x.com/a/")
-        PageDailyRow.objects.create(page=page, data_date=end, country="usa", device="DESKTOP",
-                                    clicks=1, impressions=500, position=20.0, fetched_at=timezone.now())
+        PageTotalRow.objects.create(page=page, data_date=end, clicks=1, impressions=500, position=20.0,
+                                    fetched_at=timezone.now())
 
     def classify(self, **opts):
         call_command("gsc_classify", days=1, stdout=StringIO(), stderr=StringIO(), **opts)
@@ -153,7 +153,7 @@ class NotifyCommandTests(TestCase):
         self.assertEqual(TelegramPost.objects.count(), 1)
 
     def test_nothing_actionable_sends_nothing(self):
-        PageDailyRow.objects.update(position=2.0, clicks=100)  # healthy
+        PageTotalRow.objects.update(position=2.0, clicks=100)  # healthy
         with mock.patch("apps.gsc.notify.telegram.send_message") as send:
             self.classify(notify=True)
         send.assert_not_called()

@@ -8,8 +8,10 @@ from django.utils import timezone
 
 from apps.gsc.analysis.run import NO_DATA_REASON
 from apps.gsc.ingest.base import FINAL_LAG_DAYS, gsc_today
+from django.db.models import F
+
 from apps.gsc.models import (
-    Diagnosis, GscProperty, IngestionLog, Page, PageDailyRow, SearchAnalyticsRow, Site,
+    Diagnosis, GscProperty, IngestionLog, Page, PageDailyRow, PageTotalRow, SearchAnalyticsRow, Site,
 )
 from apps.gsc.models.base import md5
 
@@ -35,7 +37,7 @@ class ClassifyCommandTests(TestCase):
             yield day
             day += timedelta(days=1)
 
-    def log_days(self, start, end, reports=("pages", "queries")):
+    def log_days(self, start, end, reports=("page_totals", "pages", "queries")):
         for day in self.days(start, end):
             for report in reports:
                 IngestionLog.objects.update_or_create(
@@ -47,22 +49,31 @@ class ClassifyCommandTests(TestCase):
         """A page; `established` gives it a row long before the window so it isn't 'too new'."""
         page = Page.objects.create(property=self.prop, url=f"https://x.com{path}", **kw)
         if established:
-            PageDailyRow.objects.create(
-                page=page, data_date=self.start - timedelta(days=200), country="usa",
-                device="DESKTOP", clicks=0, impressions=1, position=50.0, fetched_at=timezone.now(),
-            )
+            self.row(page, self.start - timedelta(days=200), clicks=0, impressions=1, position=50.0)
         return page
 
-    def daily(self, page, clicks, impressions, position, country="usa", start=None):
+    def row(self, page, day, clicks, impressions, position, country="usa", in_country_table=True):
+        """One day for a page: always in the complete page totals, optionally in the country table."""
+        if in_country_table:
+            PageDailyRow.objects.create(page=page, data_date=day, country=country, device="DESKTOP",
+                                        clicks=clicks, impressions=impressions, position=position,
+                                        fetched_at=timezone.now())
+        total, created = PageTotalRow.objects.get_or_create(
+            page=page, data_date=day,
+            defaults=dict(clicks=clicks, impressions=impressions, position=position, fetched_at=timezone.now()),
+        )
+        if not created:
+            PageTotalRow.objects.filter(pk=total.pk).update(
+                clicks=F("clicks") + clicks, impressions=F("impressions") + impressions)
+
+    def daily(self, page, clicks, impressions, position, country="usa", start=None, **kw):
         """Spread totals evenly over the window's days (one row per day)."""
         days = list(self.days(start))
         for i, day in enumerate(days):
-            PageDailyRow.objects.create(
-                page=page, data_date=day, country=country, device="DESKTOP",
-                clicks=clicks // len(days) + (1 if i < clicks % len(days) else 0),
-                impressions=impressions // len(days) + (1 if i < impressions % len(days) else 0),
-                position=position, fetched_at=timezone.now(),
-            )
+            self.row(page, day,
+                     clicks=clicks // len(days) + (1 if i < clicks % len(days) else 0),
+                     impressions=impressions // len(days) + (1 if i < impressions % len(days) else 0),
+                     position=position, country=country, **kw)
 
     def query(self, page, query, clicks, impressions, position):
         SearchAnalyticsRow.objects.create(
@@ -182,6 +193,20 @@ class ClassifyCommandTests(TestCase):
         d = self.latest(page)
         self.assertEqual(d.bucket, B.SKIPPED)
         self.assertIn("first seen", d.reason)
+
+    def test_uses_complete_page_totals_without_target_countries(self):
+        # GSC hid this page from the page x country table; the page-only totals still have it.
+        page = self.page("/hidden-by-country/")
+        self.daily(page, clicks=10, impressions=600, position=18.0, in_country_table=False)
+        self.classify()
+        d = self.latest(page)
+        self.assertEqual((d.bucket, d.impressions), (B.STRIKING, 600))
+
+    def test_missing_page_totals_days_refused(self):
+        IngestionLog.objects.filter(data_date=self.end, report="page_totals").delete()
+        self.daily(self.page("/a/"), clicks=10, impressions=500, position=4.0)
+        with self.assertRaisesMessage(CommandError, "1 failure"):
+            self.classify()
 
     def test_inactive_property_ignored(self):
         self.prop.is_active = False
