@@ -36,6 +36,7 @@ GeoContent reads Google Search Console data, finds pages that underperform, and 
 - [x] Daily ingestion of pages, queries and totals into Postgres
 - [x] Page classifier with noise handling for low-traffic sites (snippet, striking, intent mismatch, cannibalization)
 - [x] Diagnosis report posted to Telegram
+- [x] Surge flags (likely bots) from hourly and daily data, posted to Telegram
 - [ ] Map GSC URLs to Hugo content files
 - [ ] Dead and not-indexed pages (need the Hugo page list and URL Inspection)
 - [ ] Location intent from queries (service + city)
@@ -123,6 +124,29 @@ If a page changes bucket, or recovers and later has the problem again, it's post
 After applying a fix by hand, set the page's **locked until** date in Django admin so it isn't
 reported again during the cooldown.
 
+### Surge flags (likely bots)
+
+Bots can inflate clicks and impressions, often in a burst at one hour or at the same hour every
+day. `gsc_surges` flags them. It only flags: nothing is removed from the numbers.
+
+```bash
+uv run python manage.py gsc_ingest_hourly        # last ~10 days of hours; GSC drops older ones
+uv run python manage.py gsc_surges --dry-run     # print only
+uv run python manage.py gsc_surges --notify      # save and post new flags to Telegram
+```
+
+Each rule runs for clicks and impressions, for the whole site and for every page:
+
+| Flag | Rule |
+|---|---|
+| Surge in one hour | An hour at least 5× the usual hour, and at least 4 clicks / 25 impressions |
+| Same hour on consecutive days | The day's top hour holds half the day (and at least 3 clicks / 10 impressions), at the same hour ±1 on 2+ days in a row |
+| Surge over a whole day | A finalized day at least 3× the 28 days before it, and at least 5 clicks / 100 impressions |
+
+GSC serves hourly data for about 10 days, in Pacific Time. Set `REPORT_TIME_ZONE` in `.env`
+(for example `America/Guayaquil`) to show hours in the site's own time. Each flag is posted
+once; a run with nothing new sends nothing. Flags are listed in Django admin.
+
 ## Production
 
 Set in `.env` (or the service environment):
@@ -142,7 +166,7 @@ uv run python manage.py collectstatic --noinput
 uv run gunicorn config.wsgi --bind 127.0.0.1:8000   # admin, behind a reverse proxy
 ```
 
-The daily job (ingest, then diagnose and post new problems) is `deploy/daily.sh`. Run it with the
+The daily job (ingest days and hours, diagnose, flag surges, post what's new) is `deploy/daily.sh`. Run it with the
 systemd timer in `deploy/` (instructions at the top of the `.service` file), or from cron:
 
 ```cron
