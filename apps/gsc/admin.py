@@ -4,7 +4,7 @@ from django.shortcuts import redirect
 from django.urls import path
 from googleapiclient.errors import HttpError
 
-from apps.gsc.models import Diagnosis, GscProperty, Page
+from apps.gsc.models import Diagnosis, GscProperty, Page, SurgeFlag
 from apps.gsc.services import sync as sync_service
 from apps.gsc.services.cred import CredentialError
 
@@ -132,6 +132,23 @@ class DiagnosisAdmin(admin.ModelAdmin):
     @admin.display(description="Expected CTR", ordering="expected_ctr")
     def expected_ctr_display(self, obj):
         return f"{obj.expected_ctr:.1%}" if obj.expected_ctr is not None else "-"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SurgeFlag)
+class SurgeFlagAdmin(admin.ModelAdmin):
+    """Read-only list of suspicious surges flagged by gsc_surges."""
+
+    list_display = ("property", "page", "kind", "metric", "first_date", "last_date", "hour", "value",
+                    "baseline", "notified_at")
+    list_filter = ("kind", "metric", "property")
+    search_fields = ("page__url",)
+    list_select_related = ("property", "page")
 
     def has_add_permission(self, request):
         return False

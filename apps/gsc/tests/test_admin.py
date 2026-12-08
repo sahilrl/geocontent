@@ -18,7 +18,8 @@ class AdminPagesTests(TestCase):
                                  expected_ctr=0.1, reason="r")
 
     def test_lists_render(self):
-        for name in ("admin:gsc_page_changelist", "admin:gsc_diagnosis_changelist"):
+        for name in ("admin:gsc_page_changelist", "admin:gsc_diagnosis_changelist",
+                     "admin:gsc_surgeflag_changelist"):
             resp = self.client.get(reverse(name))
             self.assertEqual(resp.status_code, 200, name)
         self.assertContains(self.client.get(reverse("admin:gsc_diagnosis_changelist")), "10.0%")
