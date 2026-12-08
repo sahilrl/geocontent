@@ -10,6 +10,7 @@ dependencies = [
     "django-structlog>=11.0.0",
     "google-api-python-client>=2.202.0",
     "google-auth>=2.62.2",
+    "requests>=2.34.2",
 ]
 
 [dependency-groups]

@@ -146,7 +146,7 @@ class ClassifyCommandTests(TestCase):
         IngestionLog.objects.filter(data_date=self.end, report="queries").delete()
         self.daily(self.page("/a/"), clicks=10, impressions=500, position=4.0)
 
-        with self.assertRaisesMessage(CommandError, "1 property"):
+        with self.assertRaisesMessage(CommandError, "1 failure"):
             _, err = self.classify()
         self.assertEqual(Diagnosis.objects.count(), 0)
 
