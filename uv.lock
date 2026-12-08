@@ -364,6 +364,7 @@ dependencies = [
     { name = "django-structlog" },
     { name = "google-api-python-client" },
     { name = "google-auth" },
+    { name = "requests" },
 ]
 
 [package.dev-dependencies]
@@ -378,6 +379,7 @@ requires-dist = [
     { name = "django-structlog", specifier = ">=11.0.0" },
     { name = "google-api-python-client", specifier = ">=2.202.0" },
     { name = "google-auth", specifier = ">=2.62.2" },
+    { name = "requests", specifier = ">=2.34.2" },
 ]
 
 [package.metadata.requires-dev]

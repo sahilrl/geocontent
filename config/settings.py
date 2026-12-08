@@ -139,6 +139,10 @@ MAILERS = {
 #GSC config
 GSC_SA_KEY_PATH=env.str("GSC_SA_KEY_PATH", default="")
 
+# Telegram (gsc_classify --notify): bot token from @BotFather, chat id of the group or user to post to.
+TELEGRAM_BOT_TOKEN = env.str("TELEGRAM_BOT_TOKEN", default="")
+TELEGRAM_CHAT_ID = env.str("TELEGRAM_CHAT_ID", default="")
+
 
 # Logging (structlog): human-readable console in DEBUG, JSON otherwise.
 LOGGING = {
