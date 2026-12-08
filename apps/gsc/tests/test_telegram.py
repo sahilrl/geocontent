@@ -11,9 +11,9 @@ from django.utils import timezone
 from apps.gsc.analysis.rules import PageStats, Thresholds, Verdict
 from apps.gsc.analysis.run import PageResult, PropertyResult, Settings
 from apps.gsc.ingest.base import FINAL_LAG_DAYS, gsc_today
-from apps.gsc.models import Diagnosis, GscProperty, IngestionLog, Page, PageDailyRow
+from apps.gsc.models import Diagnosis, GscProperty, IngestionLog, Page, PageDailyRow, TelegramPost
 from apps.gsc.notify.telegram import (
-    TelegramError, format_report, post_report, send_message, split_messages,
+    TelegramError, format_report, post_issues, send_message, split_messages,
 )
 
 B = Diagnosis.Bucket
@@ -43,39 +43,48 @@ def result(rows):
 
 def row(page_id, path, bucket, reason="r", gain=None, related=None, impressions=1000):
     return PageResult(PageStats(page_id, f"https://x.com{path}", impressions=impressions),
-                      Verdict(bucket, reason, related_page_id=related), gain)
+                      Verdict(bucket, reason, related_page_id=related), gain, diagnosis_id=100 + page_id)
+
+
+def report_text(rows, issues=None):
+    return "\n\n".join(text for text, _ in format_report(result(rows), rows if issues is None else issues))
 
 
 class FormatTests(SimpleTestCase):
-    def test_report_lists_actionable_pages_with_fix(self):
-        rows = [row(1, "/a/", B.SNIPPET, "CTR 2% vs 8%", gain=40), row(2, "/b/", B.HEALTHY),
-                row(3, "/c/", B.CANNIBAL, related=1), row(4, "/d/<x>", B.STRIKING, gain=5)]
-        text = "\n\n".join(format_report(result(rows)))
+    def test_report_lists_new_issues_with_fix(self):
+        rows = [row(1, "/a/", B.SNIPPET, "CTR 2% vs 8%", gain=40), row(3, "/c/", B.CANNIBAL, related=1),
+                row(4, "/d/<x>", B.STRIKING, gain=5)]
+        text = report_text(rows)
         self.assertIn("<b>sc-domain:x.com</b>", text)
         self.assertIn("USA", text)
+        self.assertIn("3 new issues", text)
         self.assertIn("CTR 2% vs 8%", text)
         self.assertIn("~40 more clicks if fixed", text)
         self.assertIn("Rewrite the title and meta description", text)
         self.assertIn("merge this one into https://x.com/a/", text)  # related page resolved
         self.assertIn("/d/&lt;x&gt;", text)  # HTML escaped
-        self.assertNotIn("https://x.com/b/", text)  # healthy pages aren't listed
         self.assertLess(text.index("Snippet"), text.index("Striking"))
 
-    def test_top_limits_pages_per_bucket(self):
-        rows = [row(i, f"/p{i}/", B.STRIKING, gain=i) for i in range(1, 9)]
-        text = "\n\n".join(format_report(result(rows), top=3))
-        self.assertIn("(top 3 of 8)", text)
-        self.assertIn("/p8/", text)  # biggest gain first
-        self.assertNotIn("/p5/", text)
+    def test_only_issues_passed_are_listed(self):
+        rows = [row(1, "/a/", B.SNIPPET), row(2, "/b/", B.SNIPPET)]
+        text = report_text(rows, issues=[rows[1]])
+        self.assertIn("/b/", text)
+        self.assertNotIn("/a/", text)
+        self.assertIn("1 new issue\n", text + "\n")
 
-    def test_nothing_to_fix(self):
-        self.assertIn("Nothing to fix", format_report(result([row(1, "/a/", B.HEALTHY)]))[-1])
+    def test_nothing_new_means_no_message(self):
+        self.assertEqual(format_report(result([row(1, "/a/", B.SNIPPET)]), []), [])
 
-    def test_split_keeps_blocks_whole_and_under_limit(self):
-        blocks = ["x" * 30, "y" * 30, "z" * 30]
+    def test_biggest_gain_first(self):
+        rows = [row(i, f"/p{i}/", B.STRIKING, gain=i) for i in range(1, 4)]
+        text = report_text(rows)
+        self.assertLess(text.index("/p3/"), text.index("/p1/"))
+
+    def test_split_keeps_blocks_whole_and_tracks_ids(self):
+        blocks = [("x" * 30, ()), ("y" * 30, (1,)), ("z" * 30, (2,))]
         msgs = split_messages(blocks, max_len=70)
-        self.assertEqual(msgs, ["x" * 30 + "\n\n" + "y" * 30, "z" * 30])
-        self.assertTrue(all(len(m) <= 70 for m in split_messages(["a" * 200], max_len=70)))
+        self.assertEqual(msgs, [("x" * 30 + "\n\n" + "y" * 30, (1,)), ("z" * 30, (2,))])
+        self.assertTrue(all(len(m) <= 70 for m, _ in split_messages([("a" * 200, ())], max_len=70)))
 
 
 class SendTests(SimpleTestCase):
@@ -97,12 +106,25 @@ class SendTests(SimpleTestCase):
         self.assertNotIn("SECRET", str(ctx.exception))
         self.assertIsNone(ctx.exception.__cause__)
 
-    def test_post_report_sends_every_message(self):
-        s = FakeSession()
+    def test_marks_each_delivered_message(self):
         rows = [row(i, f"/{'p' * 900}{i}/", B.STRIKING, gain=1) for i in range(10)]
-        sent = post_report(result(rows), TOKEN, "42", top=10, session=s)
+        marked = []
+        sent = post_issues(result(rows), rows, TOKEN, "42", on_sent=marked.extend, session=FakeSession())
         self.assertGreater(sent, 1)
-        self.assertEqual(len(s.calls), sent)
+        self.assertEqual(sorted(marked), [100 + i for i in range(10)])
+
+    def test_failure_leaves_undelivered_unmarked(self):
+        class FailSecond(FakeSession):
+            def post(self, url, json, timeout):
+                if self.calls:
+                    self.exc = requests.Timeout()
+                return super().post(url, json, timeout)
+
+        rows = [row(i, f"/{'p' * 900}{i}/", B.STRIKING, gain=1) for i in range(10)]
+        marked = []
+        with self.assertRaises(TelegramError):
+            post_issues(result(rows), rows, TOKEN, "42", on_sent=marked.extend, session=FailSecond())
+        self.assertTrue(0 < len(marked) < 10)
 
 
 @override_settings(TELEGRAM_BOT_TOKEN=TOKEN, TELEGRAM_CHAT_ID="42")
@@ -120,24 +142,42 @@ class NotifyCommandTests(TestCase):
     def classify(self, **opts):
         call_command("gsc_classify", days=1, stdout=StringIO(), stderr=StringIO(), **opts)
 
-    def test_notify_posts_after_saving(self):
-        with mock.patch("apps.gsc.management.commands.gsc_classify.post_report", return_value=1) as post:
+    def test_new_issue_posted_once(self):
+        with mock.patch("apps.gsc.notify.telegram.send_message") as send:
             self.classify(notify=True)
-        post.assert_called_once()
-        self.assertEqual(post.call_args.args[1:], (TOKEN, "42"))
-        self.assertEqual(Diagnosis.objects.count(), 1)
+            self.classify(notify=True)
+        send.assert_called_once()  # second run: same problem, nothing posted
+        self.assertEqual(send.call_args.args[:2], (TOKEN, "42"))
+        self.assertIn("https://x.com/a/", send.call_args.args[2])
+        self.assertEqual(Diagnosis.objects.count(), 2)
+        self.assertEqual(TelegramPost.objects.count(), 1)
+
+    def test_nothing_actionable_sends_nothing(self):
+        PageDailyRow.objects.update(position=2.0, clicks=100)  # healthy
+        with mock.patch("apps.gsc.notify.telegram.send_message") as send:
+            self.classify(notify=True)
+        send.assert_not_called()
 
     def test_no_post_without_flag(self):
-        with mock.patch("apps.gsc.management.commands.gsc_classify.post_report") as post:
+        with mock.patch("apps.gsc.notify.telegram.send_message") as send:
             self.classify()
-        post.assert_not_called()
+        send.assert_not_called()
 
-    def test_send_failure_keeps_diagnoses_and_exits_nonzero(self):
-        with mock.patch("apps.gsc.management.commands.gsc_classify.post_report",
+    def test_send_failure_keeps_diagnoses_retries_next_run(self):
+        with mock.patch("apps.gsc.notify.telegram.send_message",
                         side_effect=TelegramError("could not reach Telegram (ConnectionError)")):
             with self.assertRaisesMessage(CommandError, "1 failure"):
                 self.classify(notify=True)
         self.assertEqual(Diagnosis.objects.count(), 1)
+        self.assertEqual(TelegramPost.objects.count(), 0)
+
+        with mock.patch("apps.gsc.notify.telegram.send_message") as send:
+            self.classify(notify=True)
+        send.assert_called_once()  # still new, so posted now
+
+    def test_notify_with_dry_run_refused(self):
+        with self.assertRaisesMessage(CommandError, "--dry-run"):
+            self.classify(notify=True, dry_run=True)
 
     @override_settings(TELEGRAM_BOT_TOKEN="")
     def test_notify_without_settings_refused_up_front(self):

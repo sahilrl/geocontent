@@ -50,49 +50,51 @@ def _page_block(r: PageResult, urls: dict[int, str]) -> str:
     return f"• {escape(r.url)}\n{escape(r.verdict.reason)}{gain}\n<i>Fix:</i> {escape(fix)}"
 
 
-def format_report(result: PropertyResult, top: int = 5, dry_run: bool = False) -> list[str]:
-    """The report as a list of blocks; split_messages packs them into messages."""
+def format_report(result: PropertyResult, issues: list[PageResult]) -> list[tuple[str, tuple[int, ...]]]:
+    """Blocks of the report, each with the diagnosis ids it posts. Empty when there's nothing new."""
+    if not issues:
+        return []
     scope = ", ".join(c.upper() for c in result.settings.countries) or "all countries"
-    counts = " · ".join(
-        f"{B(b).label}: {n}" for b in B.values if (n := len(result.by_bucket(b)))
-    )
     header = (f"<b>{escape(result.prop.site_url)}</b>\n"
-              f"{result.window_start} → {result.window_end} · {escape(scope)}"
-              + (" · dry run, not saved" if dry_run else "") + f"\n{escape(counts)}")
+              f"{result.window_start} → {result.window_end} · {escape(scope)}\n"
+              f"{len(issues)} new issue{'s' if len(issues) != 1 else ''}")
     if result.capped_days:
         header += f"\n⚠️ {result.capped_days} day(s) hit GSC's row cap; small pages may be undercounted."
 
     urls = {r.stats.page_id: r.url for r in result.results}
-    blocks = [header]
+    blocks = [(header, ())]
     for bucket in ORDER:
-        rows = result.by_bucket(bucket)
-        if not rows:
-            continue
-        more = f" (top {top} of {len(rows)})" if len(rows) > top else ""
-        blocks.append(f"<b>{escape(B(bucket).label)}</b>{more}")
-        blocks.extend(_page_block(r, urls) for r in rows[:top])
-    if len(blocks) == 1:
-        blocks.append("Nothing to fix in this window. ✅")
+        rows = sorted((r for r in issues if r.verdict.bucket == bucket),
+                      key=lambda r: (-(r.gain or 0), -r.stats.impressions))
+        if rows:
+            blocks.append((f"<b>{escape(B(bucket).label)}</b>", ()))
+            blocks.extend((_page_block(r, urls), (r.diagnosis_id,)) for r in rows)
     return blocks
 
 
-def split_messages(blocks: list[str], max_len: int = MAX_LEN) -> list[str]:
-    """Pack blocks into messages under max_len, never splitting a block (truncating if one is huge)."""
-    messages, current = [], ""
-    for block in blocks:
+def split_messages(blocks, max_len: int = MAX_LEN) -> list[tuple[str, tuple[int, ...]]]:
+    """Pack (text, ids) blocks into messages under max_len, never splitting a block."""
+    messages, text, ids = [], "", ()
+    for block, block_ids in blocks:
         block = block if len(block) <= max_len else block[: max_len - 1] + "…"
-        if current and len(current) + 2 + len(block) > max_len:
-            messages.append(current)
-            current = ""
-        current = f"{current}\n\n{block}" if current else block
-    if current:
-        messages.append(current)
+        if text and len(text) + 2 + len(block) > max_len:
+            messages.append((text, ids))
+            text, ids = "", ()
+        text = f"{text}\n\n{block}" if text else block
+        ids += block_ids
+    if text:
+        messages.append((text, ids))
     return messages
 
 
-def post_report(result: PropertyResult, token: str, chat_id: str, top: int = 5,
-                dry_run: bool = False, session=requests) -> int:
-    messages = split_messages(format_report(result, top, dry_run))
-    for text in messages:
+def post_issues(result: PropertyResult, issues: list[PageResult], token: str, chat_id: str,
+                on_sent=lambda ids: None, session=requests) -> int:
+    """Post the new issues; call on_sent(ids) after each delivered message. Returns messages sent.
+
+    Marking per message means a failure halfway leaves only the undelivered issues to retry.
+    """
+    messages = split_messages(format_report(result, issues))
+    for text, ids in messages:
         send_message(token, chat_id, text, session=session)
+        on_sent(ids)
     return len(messages)
