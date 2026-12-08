@@ -27,13 +27,21 @@ STRIKING_MAX = 30.0      # page 2-3; worse than this is a mismatch
 SNIPPET_Z = -2.0         # click shortfall this unlikely to be chance (about 2 standard deviations)
 SNIPPET_MIN_GAP = 0.8    # and CTR below 80% of expected, so tiny gaps on big pages don't count
 
-# First path segment of pages that never need an SEO fix. Used until Hugo fills Page.excluded.
+# First path segment of pages that never need an SEO fix (English and Spanish, the sites'
+# languages). Used until Hugo fills Page.excluded.
 EXCLUDED_SEGMENTS = frozenset({
+    # about / contact / legal
     "about", "about-us", "contact", "contact-us", "privacy", "privacy-policy", "terms",
     "terms-of-service", "terms-and-conditions", "legal", "cookie-policy", "cookies",
+    "nosotros", "sobre-nosotros", "quienes-somos", "contacto", "contactanos", "contactenos",
+    "privacidad", "politica-de-privacidad", "politica-privacidad", "aviso-legal", "terminos",
+    "terminos-y-condiciones", "politica-de-cookies",
+    # taxonomy lists, authors, search
     "tags", "tag", "categories", "category", "author", "authors", "search",
+    "etiquetas", "etiqueta", "categorias", "categoria", "autor", "autores", "buscar",
 })
-_PAGINATION = re.compile(r"/page/\d+/?$")
+_LANGUAGE = re.compile(r"[a-z]{2}(-[a-z]{2})?")         # /en/, /es/, /pt-br/ prefixes
+_PAGINATION = re.compile(r"/(page|pagina)/\d+$")
 
 
 @dataclass(frozen=True)
@@ -83,19 +91,33 @@ class Verdict:
     expected_ctr: float | None = None
 
 
-def is_excluded_url(url: str) -> bool:
-    """Home, about/contact/legal, taxonomy lists and pagination: judged by URL until Hugo says."""
-    path = urlsplit(url).path.lower().rstrip("/")
-    if path == "":
-        return True
+def exclusion_reason(url: str) -> str | None:
+    """Why a URL never gets an SEO verdict, judged by URL until Hugo fills Page.excluded."""
+    parts = urlsplit(url)
+    if parts.query:
+        return "URL with query parameters (tracking or a duplicate of another page)"
+    path = parts.path.lower().rstrip("/")
     if _PAGINATION.search(path):
-        return True
-    return path.lstrip("/").split("/")[0] in EXCLUDED_SEGMENTS
+        return "excluded page type (paginated list)"
+    segments = [seg for seg in path.split("/") if seg]
+    if segments and _LANGUAGE.fullmatch(segments[0]):
+        segments = segments[1:]  # /en/about/ is judged like /about/
+    if not segments:
+        return "excluded page type (home page)"
+    if segments[0] in EXCLUDED_SEGMENTS:
+        return "excluded page type (about, contact, legal, lists)"
+    return None
+
+
+def is_excluded_url(url: str) -> bool:
+    return exclusion_reason(url) is not None
 
 
 def skip_reason(s: PageStats, t: Thresholds, today: date) -> str | None:
-    if s.excluded or is_excluded_url(s.url):
-        return "excluded page type (home, about, contact, legal, lists)"
+    if s.excluded:
+        return "excluded page type"
+    if reason := exclusion_reason(s.url):
+        return reason
     if s.locked_until and s.locked_until >= today:
         return f"cooling down after a change until {s.locked_until.isoformat()}"
     if s.published_at:

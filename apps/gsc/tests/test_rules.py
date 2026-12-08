@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 from django.test import SimpleTestCase
 
-from apps.gsc.analysis.rules import PageStats, Thresholds, classify, is_excluded_url
+from apps.gsc.analysis.rules import PageStats, Thresholds, classify, exclusion_reason, is_excluded_url
 from apps.gsc.models import Diagnosis
 
 B = Diagnosis.Bucket
@@ -20,13 +20,25 @@ def stats(**kw):
 class ExcludedUrlTests(SimpleTestCase):
     def test_excluded(self):
         for url in ["https://x.com/", "https://x.com", "https://x.com/about/", "https://x.com/Contact",
-                    "https://x.com/tags/pipes/", "https://x.com/blog/page/2/", "https://x.com/privacy-policy"]:
+                    "https://x.com/tags/pipes/", "https://x.com/blog/page/2/", "https://x.com/privacy-policy",
+                    # Spanish
+                    "https://x.com/contacto/", "https://x.com/nosotros/", "https://x.com/aviso-legal/",
+                    "https://x.com/categorias/x/", "https://x.com/blog/pagina/3/",
+                    # language-prefixed home and pages
+                    "https://x.com/en/", "https://x.com/es", "https://x.com/pt-br/", "https://x.com/en/contact/",
+                    # tracking or duplicate variants
+                    "https://x.com/?utm_source=google&utm_medium=organic", "https://x.com/a/?ref=1"]:
             self.assertTrue(is_excluded_url(url), url)
 
     def test_not_excluded(self):
         for url in ["https://x.com/plumber-dallas/", "https://x.com/blog/fix-a-leak/",
-                    "https://x.com/services/about-our-pipes/"]:
+                    "https://x.com/services/about-our-pipes/", "https://x.com/en/car-locksmith-cuenca/",
+                    "https://x.com/cerrajero-24-horas-cuenca/", "https://x.com/blog/normas-electricas/"]:
             self.assertFalse(is_excluded_url(url), url)
+
+    def test_reason_names_the_kind(self):
+        self.assertIn("home page", exclusion_reason("https://x.com/en/"))
+        self.assertIn("query parameters", exclusion_reason("https://x.com/?utm_source=g"))
 
 
 class SkipTests(SimpleTestCase):
