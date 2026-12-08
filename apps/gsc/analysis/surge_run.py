@@ -131,7 +131,7 @@ def describe(kind: str, metric: str, first: date, last: date, hour: int | None, 
         return (f"{value:,} {metric} in the hour from {format_hour(first, hour)} on {first}, "
                 f"vs about {baseline:.1f} in a usual hour")
     if kind == KIND_DAY:
-        return f"{value:,} {metric} on {first}, vs {baseline:.1f} a day on average in the 28 days before"
+        return f"{value:,} {metric} on {first}, vs about {baseline:.1f} on a normal day before it"
     days = (last - first).days + 1
     return (f"most of the day's {metric} arrive around {format_hour(first, hour)}, "
             f"{days} days in a row ({first} to {last}), {value:,} in those hours")

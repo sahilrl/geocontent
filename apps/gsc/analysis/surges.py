@@ -7,7 +7,7 @@ Three rules, each run for clicks and for impressions, for the whole property and
     hour     one hour far above the scope's usual hour (a burst within a single day)
     repeat   the same hour of the day (±1) dominates the day on 2+ consecutive days
              (a scheduled bot; ±1 absorbs drift and the PST/PDT switch)
-    day      one day far above the average of the 28 days before it
+    day      one day far above normal: the higher of the 7-day and 28-day averages before it
 
 Hourly rules read GSC's hourly data (last ~10 days, Pacific Time hours). The daily rule reads the
 complete, finalized daily data, so it also covers history the hourly data no longer has.
@@ -32,10 +32,13 @@ REPEAT_SHARE = 0.5
 REPEAT_DAYS = 2
 HOUR_TOLERANCE = 1
 
-# day: one day at least DAILY_FACTOR × the average of the BASELINE_DAYS before it, and at
-# least DAILY_MIN. Needs MIN_BASELINE_DAYS of history so a site's first days aren't "surges".
+# day: one day at least DAILY_FACTOR × normal, and at least DAILY_MIN. Normal is the higher of the
+# averages over the RECENT_DAYS and BASELINE_DAYS before it: a growing site's 28-day average lags
+# behind, which made ordinary days of a young, growing site look like surges on real data.
+# Needs MIN_BASELINE_DAYS of history so a site's first days aren't "surges".
 DAILY_MIN = {"clicks": 5, "impressions": 100}
 DAILY_FACTOR = 3
+RECENT_DAYS = 7
 BASELINE_DAYS = 28
 MIN_BASELINE_DAYS = 7
 
@@ -121,7 +124,9 @@ def daily_surges(daily: dict[date, int], data_start: date, check_from: date, che
         history = [day - timedelta(days=i) for i in range(1, BASELINE_DAYS + 1)]
         history = [d for d in history if d >= data_start]
         if len(history) >= MIN_BASELINE_DAYS:
-            baseline = sum(daily.get(d, 0) for d in history) / len(history)
+            recent = history[:RECENT_DAYS]
+            baseline = max(sum(daily.get(d, 0) for d in history) / len(history),
+                           sum(daily.get(d, 0) for d in recent) / len(recent))
             v = daily.get(day, 0)
             if v >= DAILY_MIN[metric] and v >= DAILY_FACTOR * max(baseline, 1.0):
                 found.append(Surge(KIND_DAY, metric, day, day, None, v, baseline))

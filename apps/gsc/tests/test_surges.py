@@ -95,6 +95,19 @@ class DailySurgeTests(SimpleTestCase):
     def test_steady_days_not_flagged(self):
         self.assertEqual(daily_surges(self.daily, self.start, self.start, self.start + timedelta(days=59), "clicks"), [])
 
+    def test_steady_growth_is_not_a_surge(self):
+        # Real shape from electricistaguayaquil24h.com: impressions 30/day rising to 150/day in a month.
+        growing = {self.start + timedelta(days=i): 30 + 4 * i for i in range(35)}
+        last = self.start + timedelta(days=34)
+        self.assertEqual(daily_surges(growing, self.start, last - timedelta(days=13), last, "impressions"), [])
+
+    def test_spike_on_a_growing_site_still_flagged(self):
+        growing = {self.start + timedelta(days=i): 30 + 4 * i for i in range(35)}
+        last = self.start + timedelta(days=34)
+        growing[last] = 600  # ~4x the recent level
+        [s] = daily_surges(growing, self.start, last, last, "impressions")
+        self.assertEqual(s.value, 600)
+
     def test_first_days_of_a_site_need_history(self):
         self.daily[self.start + timedelta(days=3)] = 30
         self.assertEqual(daily_surges(self.daily, self.start, self.start, self.start + timedelta(days=5), "clicks"), [])

@@ -70,4 +70,4 @@ class SurgeNotifyTests(TestCase):
                                         value=20, baseline=2.0)
         text = "\n".join(t for t, _ in format_flags(self.prop, [flag]))
         self.assertIn("https://x.com/a/?q=&lt;b&gt;", text)
-        self.assertIn("20 clicks on 2026-12-01, vs 2.0 a day", text)
+        self.assertIn("20 clicks on 2026-12-01, vs about 2.0 on a normal day", text)

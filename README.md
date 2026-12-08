@@ -141,7 +141,7 @@ Each rule runs for clicks and impressions, for the whole site and for every page
 |---|---|
 | Surge in one hour | An hour at least 5× the usual hour, and at least 4 clicks / 25 impressions |
 | Same hour on consecutive days | The day's top hour holds half the day (and at least 3 clicks / 10 impressions), at the same hour ±1 on 2+ days in a row |
-| Surge over a whole day | A finalized day at least 3× the 28 days before it, and at least 5 clicks / 100 impressions |
+| Surge over a whole day | A finalized day at least 3× normal (the higher of the 7-day and 28-day averages before it, so steady growth isn't flagged), and at least 5 clicks / 100 impressions |
 
 GSC serves hourly data for about 10 days, in Pacific Time. Set `REPORT_TIME_ZONE` in `.env`
 (for example `America/Guayaquil`) to show hours in the site's own time. Each flag is posted
