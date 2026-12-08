@@ -4,7 +4,7 @@ from django.shortcuts import redirect
 from django.urls import path
 from googleapiclient.errors import HttpError
 
-from apps.gsc.models import GscProperty
+from apps.gsc.models import Diagnosis, GscProperty, Page, SurgeFlag
 from apps.gsc.services import sync as sync_service
 from apps.gsc.services.cred import CredentialError
 
@@ -93,3 +93,65 @@ class GscPropertyAdmin(admin.ModelAdmin):
             prop.save(update_fields=["is_active", "updated_at"])
             count += 1
         self.message_user(request, f"Deactivated {count} property(ies).", level=messages.SUCCESS)
+
+
+@admin.register(Page)
+class PageAdmin(admin.ModelAdmin):
+    """Mark a page as fixed (locked_until starts the cooldown) or excluded from diagnosis."""
+
+    list_display = ("url", "property", "excluded", "locked_until", "first_seen")
+    list_filter = ("property", "excluded")
+    list_editable = ("excluded", "locked_until")
+    search_fields = ("url",)
+    fields = ("property", "url", "excluded", "locked_until", "content_path", "kind", "published_at", "first_seen")
+    readonly_fields = ("property", "url", "first_seen")
+
+    def has_add_permission(self, request):
+        return False  # pages come from ingestion
+
+
+@admin.register(Diagnosis)
+class DiagnosisAdmin(admin.ModelAdmin):
+    """Read-only history of what gsc_classify decided."""
+
+    list_display = ("page", "bucket", "impressions", "clicks", "position_display", "ctr_display",
+                    "expected_ctr_display", "window_end", "evaluated_at")
+    list_filter = ("bucket", "page__property", "window_end")
+    search_fields = ("page__url", "reason")
+    list_select_related = ("page",)
+    date_hierarchy = "evaluated_at"
+
+    @admin.display(description="Position", ordering="position")
+    def position_display(self, obj):
+        return f"{obj.position:.1f}" if obj.position is not None else "-"
+
+    @admin.display(description="CTR")
+    def ctr_display(self, obj):
+        return f"{obj.clicks / obj.impressions:.1%}" if obj.impressions else "-"
+
+    @admin.display(description="Expected CTR", ordering="expected_ctr")
+    def expected_ctr_display(self, obj):
+        return f"{obj.expected_ctr:.1%}" if obj.expected_ctr is not None else "-"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SurgeFlag)
+class SurgeFlagAdmin(admin.ModelAdmin):
+    """Read-only list of suspicious surges flagged by gsc_surges."""
+
+    list_display = ("property", "page", "kind", "metric", "first_date", "last_date", "hour", "value",
+                    "baseline", "notified_at")
+    list_filter = ("kind", "metric", "property")
+    search_fields = ("page__url",)
+    list_select_related = ("property", "page")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
