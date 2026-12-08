@@ -164,6 +164,10 @@ GSC_SA_KEY_PATH=env.str("GSC_SA_KEY_PATH", default="")
 TELEGRAM_BOT_TOKEN = env.str("TELEGRAM_BOT_TOKEN", default="")
 TELEGRAM_CHAT_ID = env.str("TELEGRAM_CHAT_ID", default="")
 
+# Time zone for hours in surge reports, e.g. America/Guayaquil. GSC reports in Pacific Time;
+# empty shows Pacific Time.
+REPORT_TIME_ZONE = env.str("REPORT_TIME_ZONE", default="")
+
 
 # Logging (structlog): human-readable console in DEBUG, JSON otherwise.
 LOGGING = {
