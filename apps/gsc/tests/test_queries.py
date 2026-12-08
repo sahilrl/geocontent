@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from unittest import mock
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase
 
 from apps.gsc.ingest.base import FINAL_LAG_DAYS as FINAL_LAG, gsc_today
@@ -21,9 +22,10 @@ def query_row(url, query, country="usa", clicks=5, impressions=100, position=3.2
 class FakeGSC:
     """Fake client routing by `dimensions`: ["date"] for the probe, ["page","query","country"] for fetch."""
 
-    def __init__(self, date_rows=None, query_rows=None):
+    def __init__(self, date_rows=None, query_rows=None, fail=False):
         self.date_rows = date_rows or []
         self.query_rows = query_rows or []
+        self.fail = fail
         self.query_fetches = 0
 
     def searchanalytics(self):
@@ -42,6 +44,8 @@ class FakeGSC:
             return {"rows": self.date_rows}
         if dims == ["page", "query", "country"]:
             self.query_fetches += 1
+            if self.fail:
+                raise RuntimeError("boom")
             return {"rows": self.query_rows}
         return {"rows": []}
 
@@ -96,3 +100,31 @@ class IngestQueriesTests(TestCase):
         with mock.patch("apps.gsc.management.commands.gsc_ingest.ROW_CAP", 2):
             run_ingest(fake, since=self.day, until=self.day)
         self.assertTrue(IngestionLog.objects.get().hit_row_cap)
+
+    def test_failure_recorded_retried_and_nonzero_exit(self):
+        fake = FakeGSC(date_rows=[date_row(self.day)], query_rows=[query_row("https://x.com/a", "q")],
+                       fail=True)
+        with self.assertRaises(CommandError):
+            run_ingest(fake, since=self.day, until=self.day)
+
+        ilog = IngestionLog.objects.get()
+        self.assertEqual(ilog.status, IngestionLog.Status.ERROR)
+        self.assertEqual(ilog.error_message, "boom")
+        self.assertEqual(SearchAnalyticsRow.objects.count(), 0)
+
+        fake.fail = False  # error day is retried on the next run (not skipped)
+        run_ingest(fake, since=self.day, until=self.day)
+        ilog.refresh_from_db()
+        self.assertEqual(ilog.status, IngestionLog.Status.SUCCESS)
+        self.assertEqual(SearchAnalyticsRow.objects.count(), 1)
+
+    def test_days_inside_finalization_lag_not_fetched(self):
+        today = gsc_today()
+        earliest = today - timedelta(days=5)
+        fake = FakeGSC(date_rows=[date_row(earliest)], query_rows=[query_row("https://x.com/a", "q")])
+        run_ingest(fake, until=today)  # upper bound still clamped to today - FINAL_LAG
+
+        dates = set(IngestionLog.objects.values_list("data_date", flat=True))
+        self.assertEqual(max(dates), today - timedelta(days=FINAL_LAG))
+        self.assertNotIn(today - timedelta(days=FINAL_LAG - 1), dates)
+        self.assertEqual(len(dates), 3)  # today-5, today-4, today-3
