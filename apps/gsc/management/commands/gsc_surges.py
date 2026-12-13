@@ -4,19 +4,15 @@ Flag suspicious surges in clicks or impressions (likely bots), from hourly and d
 Flag only: saves SurgeFlag rows and prints them; nothing else changes. --dry-run prints without
 saving. --notify posts new flags to Telegram, each once; nothing is sent when there are none.
 Run gsc_ingest and gsc_ingest_hourly first so the data is current.
+The work itself is apps.gsc.services.diagnose.run_surges.
 """
 
-import structlog
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from apps.gsc.analysis.surge_run import Found, describe, detect_property, save_flags
-from apps.gsc.ingest.base import gsc_today
+from apps.gsc.analysis.surge_run import Found, describe
 from apps.gsc.models import GscProperty
-from apps.gsc.notify.surges import post_flags
-from apps.gsc.notify.telegram import TelegramError
-
-log = structlog.get_logger(__name__)
+from apps.gsc.services.diagnose import run_surges
+from apps.gsc.services.results import active_properties, telegram_configured
 
 
 class Command(BaseCommand):
@@ -30,38 +26,16 @@ class Command(BaseCommand):
     def handle(self, *args, **opts):
         if opts["notify"] and opts["dry_run"]:
             raise CommandError("--notify can't be used with --dry-run: only saved flags are posted.")
-        if opts["notify"] and not (settings.TELEGRAM_BOT_TOKEN and settings.TELEGRAM_CHAT_ID):
+        if opts["notify"] and not telegram_configured():
             raise CommandError("--notify needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID set.")
-        today = gsc_today()
-        properties = GscProperty.objects.filter(is_active=True)
-        if opts["site_url"]:
-            properties = properties.filter(site_url=opts["site_url"])
 
-        failures = 0
-        for prop in properties:
-            try:
-                found = detect_property(prop, today)
-                if not opts["dry_run"]:
-                    save_flags(prop, found)
-            except Exception as exc:  # one property's error must not stop the others
-                log.error("gsc_surges_failed", property=prop.site_url, error=str(exc), exc_info=True)
-                failures += 1
-                continue
-            log.info("gsc_surges", property=prop.site_url, flags=len(found))
+        result = run_surges(active_properties(opts["site_url"]), dry_run=opts["dry_run"], notify=opts["notify"])
+        for prop, found in result.details:
             self._print(prop, found, opts["dry_run"])
-
-            if opts["notify"]:
-                try:
-                    sent = post_flags(prop, settings.TELEGRAM_BOT_TOKEN, settings.TELEGRAM_CHAT_ID)
-                except TelegramError as exc:  # flags are saved; unposted ones go out next run
-                    log.error("gsc_surges_notify_failed", property=prop.site_url, error=str(exc))
-                    self.stderr.write(f"{prop.site_url}: {exc}")
-                    failures += 1
-                else:
-                    log.info("gsc_surges_notified", property=prop.site_url, messages=sent)
-
-        if failures:
-            raise CommandError(f"gsc_surges had {failures} failure(s); see the log above.")
+        for failure in result.failures:
+            self.stderr.write(str(failure))
+        if not result.ok:
+            raise CommandError(f"gsc_surges had {result.failure_count} failure(s); see the log above.")
 
     def _print(self, prop: GscProperty, found: list[Found], dry_run: bool) -> None:
         w = self.stdout.write
