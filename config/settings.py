@@ -23,13 +23,27 @@ env.read_env(BASE_DIR / ".env")
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-b0w-hdy_h$%ncny^0d@p#$oxpf7$iyjz8l3^^_$l(cpc(nz#df'
-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool('DJANGO_DEBUG', default=False)
 
+# SECURITY WARNING: keep the secret key used in production secret!
+# Required outside DEBUG; the insecure fallback exists only for local development.
+SECRET_KEY = env.str(
+    'DJANGO_SECRET_KEY',
+    default='django-insecure-local-dev-only-never-use-in-production' if DEBUG else environ.Env.NOTSET,
+)
+
 ALLOWED_HOSTS = env.list('DJANGO_ALLOWED_HOSTS', default=[])
+CSRF_TRUSTED_ORIGINS = env.list('DJANGO_CSRF_TRUSTED_ORIGINS', default=[])
+
+# HTTPS hardening, on whenever DEBUG is off. Redirect and HSTS stay opt-in because they depend on
+# how the server is fronted (TLS at a reverse proxy or not); see README "Production".
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_SSL_REDIRECT = env.bool('DJANGO_SECURE_SSL_REDIRECT', default=False)
+SECURE_HSTS_SECONDS = env.int('DJANGO_SECURE_HSTS_SECONDS', default=0)
+if env.bool('DJANGO_BEHIND_TLS_PROXY', default=False):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 
 # Application definition
@@ -125,19 +139,34 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'  # `collectstatic` target, for the admin's CSS/JS
 
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
+# The app sends no email. Console locally; SMTP (Django's default) otherwise, configured only
+# if something ever needs to send.
 MAILERS = {
     'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+        'BACKEND': env.str(
+            'DJANGO_EMAIL_BACKEND',
+            default='django.core.mail.backends.console.EmailBackend' if DEBUG
+            else 'django.core.mail.backends.smtp.EmailBackend',
+        ),
     },
 }
 
 #GSC config
 GSC_SA_KEY_PATH=env.str("GSC_SA_KEY_PATH", default="")
+
+# Telegram (gsc_classify --notify): bot token from @BotFather, chat id of the group or user to post to.
+TELEGRAM_BOT_TOKEN = env.str("TELEGRAM_BOT_TOKEN", default="")
+TELEGRAM_CHAT_ID = env.str("TELEGRAM_CHAT_ID", default="")
+
+# Time zone for hours in surge reports, e.g. America/Guayaquil. GSC reports in Pacific Time;
+# empty shows Pacific Time.
+REPORT_TIME_ZONE = env.str("REPORT_TIME_ZONE", default="")
 
 
 # Logging (structlog): human-readable console in DEBUG, JSON otherwise.

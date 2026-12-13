@@ -10,9 +10,10 @@ dependencies = [
     "django-structlog>=11.0.0",
     "google-api-python-client>=2.202.0",
     "google-auth>=2.62.2",
+    "gunicorn>=27.0.1",
+    "psycopg2-binary>=2.9.13",
+    "requests>=2.34.2",
 ]
 
 [dependency-groups]
-dev = [
-    "psycopg2-binary>=2.9.13",
-]
+dev = []
