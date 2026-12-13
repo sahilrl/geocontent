@@ -73,17 +73,17 @@ def telegram_configured() -> bool:
 
 
 def for_each_property(step: str, props: Iterable[GscProperty],
-                      fn: Callable[[GscProperty, StepResult], None]) -> StepResult:
+                      fn: Callable[[GscProperty, StepResult], None], *, event: str | None = None) -> StepResult:
     """Run fn(prop, result) for each property. An exception becomes that property's Failure.
 
     fn records its own expected failures with result.fail(); anything it doesn't catch is logged
-    as `<step>_failed` and the next property runs.
+    as `event` (default `<step>_failed`) and the next property runs.
     """
     result = StepResult(step)
     for prop in props:
         try:
             fn(prop, result)
         except Exception as exc:  # one property's surprise error must not sink the others
-            log.error(f"{step}_failed", property=prop.site_url, error=str(exc), exc_info=True)
+            log.error(event or f"{step}_failed", property=prop.site_url, error=str(exc), exc_info=True)
             result.fail(prop, exc)
     return result

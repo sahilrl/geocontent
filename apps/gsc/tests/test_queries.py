@@ -93,6 +93,6 @@ class IngestQueriesTests(TestCase):
             date_rows=[date_row(self.day)],
             query_rows=[query_row("https://x.com/a", "q1"), query_row("https://x.com/a", "q2")],
         )
-        with mock.patch("apps.gsc.management.commands.gsc_ingest.ROW_CAP", 2):
+        with mock.patch("apps.gsc.services.ingest.ROW_CAP", 2):
             run_ingest(fake, since=self.day, until=self.day)
         self.assertTrue(IngestionLog.objects.get().hit_row_cap)
