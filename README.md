@@ -37,6 +37,7 @@ GeoContent reads Google Search Console data, finds pages that underperform, and 
 - [x] Page classifier with noise handling for low-traffic sites (snippet, striking, intent mismatch, cannibalization)
 - [x] Diagnosis report posted to Telegram
 - [x] Surge flags (likely bots) from hourly and daily data, posted to Telegram
+- [x] One daily command (`gsc_daily`) with a Telegram alert when anything fails
 - [ ] Map GSC URLs to Hugo content files
 - [ ] Dead and not-indexed pages (need the Hugo page list and URL Inspection)
 - [ ] Location intent from queries (service + city)
@@ -83,7 +84,15 @@ The report shows totals, top pages, CTR by position band and the top countries.
 
 ### Daily pipeline
 
-Ingest finalized days for every active property, then diagnose its pages:
+One command runs the whole daily job: ingest days and hours, diagnose pages and flag surges
+(posting what's new to Telegram), then post **one alert** if any step failed. Every step runs even if
+an earlier one failed, and the command exits non-zero on any failure:
+
+```bash
+uv run python manage.py gsc_daily
+```
+
+Each step is also its own command, for running by hand:
 
 ```bash
 uv run python manage.py gsc_ingest
@@ -166,12 +175,26 @@ uv run python manage.py collectstatic --noinput
 uv run gunicorn config.wsgi --bind 127.0.0.1:8000   # admin, behind a reverse proxy
 ```
 
-The daily job (ingest days and hours, diagnose, flag surges, post what's new) is `deploy/daily.sh`. Run it with the
+The daily job is `deploy/daily.sh`, which runs `gsc_daily` (ingest days and hours, diagnose, flag
+surges, post what's new, alert on failure). Run it with the
 systemd timer in `deploy/` (instructions at the top of the `.service` file), or from cron:
 
 ```cron
 0 6 * * *  /opt/geocontent/deploy/daily.sh
 ```
+
+## Code layout
+
+| Package | Holds |
+|---|---|
+| `apps/gsc/ingest/` | How to fetch and store one report for one day, and the hourly data |
+| `apps/gsc/analysis/` | The diagnosis and surge rules (pure functions), plus per-property gather and save |
+| `apps/gsc/notify/` | Telegram formatting and sending, and the post-once ledgers |
+| `apps/gsc/services/` | The use cases: run a step across properties, collect failures, return a `StepResult`. `ingest.py` (`run_ingest`, `run_hourly`), `diagnose.py` (`run_classify`, `run_surges`), `pipeline.py` (`run_daily` and the failure alert), plus `cred.py` and `sync.py` |
+| `apps/gsc/management/commands/` | Command-line only: parse options, call a service, print its result, set the exit code |
+
+Services never print and are callable from anywhere (admin, a future task queue), so new entry
+points don't need to go through the command line.
 
 ## Stack
 
