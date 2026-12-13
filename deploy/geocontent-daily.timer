@@ -1,0 +1,11 @@
+# Daily at 06:00 server time. Persistent: a run missed while the machine was off happens at boot.
+[Unit]
+Description=Run GeoContent daily job
+
+[Timer]
+OnCalendar=*-*-* 06:00:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
