@@ -97,6 +97,8 @@ class Command(BaseCommand):
         scope = ", ".join(c.upper() for c in result.settings.countries) or "all countries"
         w(f"\n{result.prop.site_url} · {result.window_start} -> {result.window_end} · {scope}"
           + (" · dry run, nothing saved" if dry_run else ""))
+        if result.settings.countries:
+            w("  note: per-country numbers: GSC hides rare page x country rows, so small pages undercount")
         if result.capped_days:
             w(f"  warning: {result.capped_days} day(s) hit GSC's row cap; small pages may be undercounted")
         counts = {b: len(result.by_bucket(b)) for b in B.values}
@@ -107,5 +109,5 @@ class Command(BaseCommand):
                 continue
             w(f"\n  {B(bucket).label}")
             for r in rows[:top]:
-                gain = f" · ~{r.gain:,.0f} clicks to gain" if r.gain else ""
+                gain = f" · {r.gain_text} to gain" if r.gain_text else ""
                 w(f"    {r.url}\n      {r.verdict.reason}{gain}")

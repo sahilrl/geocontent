@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 from django.test import SimpleTestCase
 
-from apps.gsc.analysis.rules import PageStats, Thresholds, classify, is_excluded_url
+from apps.gsc.analysis.rules import PageStats, Thresholds, classify, exclusion_reason, is_excluded_url
 from apps.gsc.models import Diagnosis
 
 B = Diagnosis.Bucket
@@ -20,13 +20,25 @@ def stats(**kw):
 class ExcludedUrlTests(SimpleTestCase):
     def test_excluded(self):
         for url in ["https://x.com/", "https://x.com", "https://x.com/about/", "https://x.com/Contact",
-                    "https://x.com/tags/pipes/", "https://x.com/blog/page/2/", "https://x.com/privacy-policy"]:
+                    "https://x.com/tags/pipes/", "https://x.com/blog/page/2/", "https://x.com/privacy-policy",
+                    # Spanish
+                    "https://x.com/contacto/", "https://x.com/nosotros/", "https://x.com/aviso-legal/",
+                    "https://x.com/categorias/x/", "https://x.com/blog/pagina/3/",
+                    # language-prefixed home and pages
+                    "https://x.com/en/", "https://x.com/es", "https://x.com/pt-br/", "https://x.com/en/contact/",
+                    # tracking or duplicate variants
+                    "https://x.com/?utm_source=google&utm_medium=organic", "https://x.com/a/?ref=1"]:
             self.assertTrue(is_excluded_url(url), url)
 
     def test_not_excluded(self):
         for url in ["https://x.com/plumber-dallas/", "https://x.com/blog/fix-a-leak/",
-                    "https://x.com/services/about-our-pipes/"]:
+                    "https://x.com/services/about-our-pipes/", "https://x.com/en/car-locksmith-cuenca/",
+                    "https://x.com/cerrajero-24-horas-cuenca/", "https://x.com/blog/normas-electricas/"]:
             self.assertFalse(is_excluded_url(url), url)
+
+    def test_reason_names_the_kind(self):
+        self.assertIn("home page", exclusion_reason("https://x.com/en/"))
+        self.assertIn("query parameters", exclusion_reason("https://x.com/?utm_source=g"))
 
 
 class SkipTests(SimpleTestCase):
@@ -41,9 +53,11 @@ class SkipTests(SimpleTestCase):
         self.assertNotEqual(classify(stats(locked_until=TODAY - timedelta(days=1)), T, TODAY).bucket, B.SKIPPED)
 
     def test_too_new_by_published_date(self):
-        v = classify(stats(published_at=TODAY - timedelta(days=30)), T, TODAY)
+        v = classify(stats(published_at=TODAY - timedelta(days=20)), T, TODAY)
         self.assertEqual(v.bucket, B.SKIPPED)
-        self.assertIn("published 30 days ago", v.reason)
+        self.assertIn("published 20 days ago", v.reason)
+        self.assertNotEqual(classify(stats(published_at=TODAY - timedelta(days=30)), T, TODAY).bucket,
+                            B.SKIPPED)
 
     def test_too_new_by_first_seen_only_after_data_start(self):
         new = stats(first_seen=TODAY - timedelta(days=20), data_start=TODAY - timedelta(days=400))
@@ -53,9 +67,13 @@ class SkipTests(SimpleTestCase):
         self.assertNotEqual(classify(same, T, TODAY).bucket, B.SKIPPED)
 
     def test_too_little_data(self):
-        v = classify(stats(impressions=99, clicks=0), T, TODAY)
+        v = classify(stats(impressions=29, clicks=0), T, TODAY)
         self.assertEqual(v.bucket, B.SKIPPED)
-        self.assertIn("99 impressions", v.reason)
+        self.assertIn("29 impressions, minimum 30", v.reason)
+
+    def test_site_thresholds_override_defaults(self):
+        strict = Thresholds(min_impressions=100, min_page_age_days=90)
+        self.assertEqual(classify(stats(impressions=99, clicks=0), strict, TODAY).bucket, B.SKIPPED)
 
     def test_skip_beats_cannibal(self):
         v = classify(stats(impressions=10), T, TODAY, cannibal=(2, "q"))

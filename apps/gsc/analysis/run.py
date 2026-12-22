@@ -16,7 +16,8 @@ from apps.gsc.analysis.cannibal import QueryPageRow, find_cannibals
 from apps.gsc.analysis.curve import TOP_POSITION, BucketTotals, position_bucket, site_curve
 from apps.gsc.analysis.rules import PageStats, Thresholds, Verdict, classify, is_excluded_url
 from apps.gsc.models import (
-    Diagnosis, GscProperty, IngestionLog, Page, PageDailyRow, SearchAnalyticsRow, SearchType, Site,
+    PAGE_TOTALS_REPORT, Diagnosis, GscProperty, IngestionLog, Page, PageDailyRow, PageTotalRow,
+    SearchAnalyticsRow, SearchType,
 )
 
 STRIKING_TARGET_POSITION = 5  # "if this page reached mid page 1" for the striking click estimate
@@ -44,6 +45,12 @@ class PageResult:
     def url(self) -> str:
         return self.stats.url
 
+    @property
+    def gain_text(self) -> str | None:
+        """"~26 clicks" / "~1 click", or None when the estimate rounds below one click."""
+        n = round(self.gain or 0)
+        return f"~{n:,} click{'s' if n != 1 else ''}" if n >= 1 else None
+
 
 @dataclass
 class PropertyResult:
@@ -60,23 +67,30 @@ class PropertyResult:
 
 
 def resolve_settings(prop: GscProperty) -> Settings:
-    """Thresholds and target countries from the property's Site, if it has exactly one."""
+    """Thresholds and target countries from the property's Site if it has exactly one, else defaults."""
     sites = list(prop.sites.all()[:2])
     if len(sites) == 1:
         s = sites[0]
         return Settings(Thresholds(s.min_impressions, s.min_page_age_days),
                         tuple(c.lower() for c in s.target_countries))
-    return Settings(
-        Thresholds(Site._meta.get_field("min_impressions").default,
-                   Site._meta.get_field("min_page_age_days").default),
-        (),
-    )
+    return Settings(Thresholds(), ())
 
 
-def check_coverage(prop: GscProperty, start: date, end: date) -> int:
-    """Raise CoverageError if any pages/queries day in the window wasn't ingested.
+def page_source(countries) -> tuple[type, str]:
+    """(model, ingestion report) holding the page numbers to classify on.
 
-    Returns the number of pages days that hit the row cap. Days before the property's first data
+    PageTotalRow is complete but has no country. GSC hides rare page × country rows, so the
+    country table is used only when the site targets specific countries, and is incomplete there.
+    """
+    if countries:
+        return PageDailyRow, IngestionLog.Report.PAGES
+    return PageTotalRow, PAGE_TOTALS_REPORT
+
+
+def check_coverage(prop: GscProperty, start: date, end: date, page_report: str) -> int:
+    """Raise CoverageError if any page or queries day in the window wasn't ingested.
+
+    Returns the number of page days that hit the row cap. Days before the property's first data
     were never ingested on purpose, so they don't count as missing.
     """
     first = max(start, prop.earliest_available_date or start)
@@ -87,11 +101,11 @@ def check_coverage(prop: GscProperty, start: date, end: date) -> int:
         property=prop, search_type=SearchType.WEB, status=IngestionLog.Status.SUCCESS,
         data_date__gte=first, data_date__lte=end,
     )
-    for report in (IngestionLog.Report.PAGES, IngestionLog.Report.QUERIES):
+    for report in (page_report, IngestionLog.Report.QUERIES):
         done = logs.filter(report=report).count()
         if done < days:
             raise CoverageError(f"{days - done} of {days} days missing for the {report} report")
-    return logs.filter(report=IngestionLog.Report.PAGES, hit_row_cap=True).count()
+    return logs.filter(report=page_report, hit_row_cap=True).count()
 
 
 def _country_filter(qs, countries):
@@ -99,9 +113,10 @@ def _country_filter(qs, countries):
 
 
 def gather_page_stats(prop: GscProperty, start: date, end: date, countries) -> tuple[dict, dict]:
-    """One grouped query on PageDailyRow → (stats by page id, expected CTR curve)."""
+    """One grouped query on the page numbers → (stats by page id, expected CTR curve)."""
+    model, _ = page_source(countries)
     rows = list(
-        _country_filter(PageDailyRow.objects.filter(
+        _country_filter(model.objects.filter(
             page__property=prop, search_type=SearchType.WEB, data_date__gte=start, data_date__lte=end,
         ), countries)
         .annotate(bucket=Round("position"))
@@ -164,8 +179,9 @@ def estimated_gain(s: PageStats, v: Verdict, curve: dict[int, float]) -> float |
 def classify_property(prop: GscProperty, start: date, end: date, today: date,
                       allow_gaps: bool = False) -> PropertyResult:
     settings = resolve_settings(prop)
+    model, page_report = page_source(settings.countries)
     try:
-        capped = check_coverage(prop, start, end)
+        capped = check_coverage(prop, start, end, page_report)
     except CoverageError:
         if not allow_gaps:
             raise
@@ -174,7 +190,7 @@ def classify_property(prop: GscProperty, start: date, end: date, today: date,
 
     agg, curve = gather_page_stats(prop, start, end, settings.countries)
     first_seen = dict(
-        PageDailyRow.objects.filter(page__property=prop, search_type=SearchType.WEB)
+        model.objects.filter(page__property=prop, search_type=SearchType.WEB)
         .values("page_id").annotate(first=Min("data_date")).values_list("page_id", "first")
     )
     pages = list(Page.objects.filter(property=prop))

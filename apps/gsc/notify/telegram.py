@@ -46,7 +46,7 @@ def send_message(token: str, chat_id: str, text: str, session=requests) -> None:
 
 def _page_block(r: PageResult, urls: dict[int, str]) -> str:
     fix = FIX[r.verdict.bucket].format(related=escape(urls.get(r.verdict.related_page_id, "the other page")))
-    gain = f"\n~{r.gain:,.0f} more clicks if fixed" if r.gain else ""
+    gain = f"\n{r.gain_text} more if fixed" if r.gain_text else ""
     return f"• {escape(r.url)}\n{escape(r.verdict.reason)}{gain}\n<i>Fix:</i> {escape(fix)}"
 
 
