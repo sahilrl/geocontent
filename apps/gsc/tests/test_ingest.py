@@ -143,7 +143,7 @@ class IngestPagesTests(TestCase):
             date_rows=[date_row(self.day)],
             page_rows=[page_row("https://x.com/a"), page_row("https://x.com/b")],
         )
-        with mock.patch("apps.gsc.management.commands.gsc_ingest.ROW_CAP", 2):
+        with mock.patch("apps.gsc.services.ingest.ROW_CAP", 2):
             run_ingest(fake, since=self.day, until=self.day)
         self.assertTrue(IngestionLog.objects.get().hit_row_cap)
 
@@ -249,7 +249,7 @@ class IngestPagesTests(TestCase):
                 raise RuntimeError("token refresh failed")
             return real(service, prop)
 
-        with mock.patch("apps.gsc.management.commands.gsc_ingest.ensure_earliest_date", side_effect=flaky):
+        with mock.patch("apps.gsc.services.ingest.ensure_earliest_date", side_effect=flaky):
             with self.assertRaisesMessage(CommandError, "1 failed day(s)"):
                 run_ingest(fake, since=self.day, until=self.day)
         self.assertEqual(IngestionLog.objects.get().property_id, other.id)
