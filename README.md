@@ -95,8 +95,8 @@ uv run python manage.py gsc_classify --notify       # save and post to Telegram
 | `--days` | 90 | Window length, ending 3 days ago |
 | `--property` | all active | Limit to one property's `site_url` |
 | `--dry-run` | off | Print the diagnosis, save nothing |
-| `--notify` | off | Post each property's report to Telegram |
-| `--top` | 5 | Pages listed per bucket |
+| `--notify` | off | Post new problems to Telegram, each once |
+| `--top` | 5 | Pages printed per bucket |
 | `--allow-gaps` | off | Run even if some days in the window weren't ingested |
 
 Each page gets one bucket per run, the first rule that matches:
@@ -114,6 +114,8 @@ Expected CTR is the site's own CTR by position, pulled toward a default curve wh
 few impressions. Thresholds and target countries come from the property's `Site` row when it has one.
 
 For `--notify`, set `TELEGRAM_BOT_TOKEN` (from @BotFather) and `TELEGRAM_CHAT_ID` in `.env`.
+A problem (a page staying in one bucket) is posted once; a run with nothing new sends nothing.
+If a page changes bucket, or recovers and later has the problem again, it's posted again.
 After applying a fix by hand, set the page's **locked until** date in Django admin so it isn't
 reported again during the cooldown.
 

@@ -2,7 +2,8 @@
 Diagnose every page of active properties from the ingested GSC data, using fixed rules (no LLM).
 
 Writes one Diagnosis row per page per run and prints a summary. --dry-run prints without saving.
---notify also posts each property's report to Telegram (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID).
+--notify also posts new problems to Telegram (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID): each problem
+once, and nothing at all when a run finds nothing new.
 Exits non-zero if any property could not be classified (the others still run).
 """
 
@@ -15,7 +16,8 @@ from apps.gsc.analysis.run import (
 )
 from apps.gsc.ingest.base import FINAL_LAG_DAYS, gsc_today
 from apps.gsc.models import Diagnosis, GscProperty
-from apps.gsc.notify.telegram import TelegramError, post_report
+from apps.gsc.notify.ledger import mark_posted, new_issues
+from apps.gsc.notify.telegram import TelegramError, post_issues
 
 log = structlog.get_logger(__name__)
 
@@ -33,13 +35,15 @@ class Command(BaseCommand):
         parser.add_argument("--allow-gaps", action="store_true",
                             help="Classify even if some days in the window weren't ingested.")
         parser.add_argument("--top", type=int, default=5, help="Pages to list per actionable bucket.")
-        parser.add_argument("--notify", action="store_true", help="Post each property's report to Telegram.")
+        parser.add_argument("--notify", action="store_true", help="Post new problems to Telegram, each once.")
 
     def handle(self, *args, **opts):
         if opts["days"] < 1:
             raise CommandError("--days must be at least 1.")
         if opts["notify"] and not (settings.TELEGRAM_BOT_TOKEN and settings.TELEGRAM_CHAT_ID):
             raise CommandError("--notify needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID set.")
+        if opts["notify"] and opts["dry_run"]:
+            raise CommandError("--notify can't be used with --dry-run: only saved diagnoses are posted.")
         today = gsc_today()
         start, end = default_window(opts["days"], today, FINAL_LAG_DAYS)
 
@@ -67,18 +71,26 @@ class Command(BaseCommand):
             self._print(result, opts["top"], opts["dry_run"])
 
             if opts["notify"]:
-                try:
-                    sent = post_report(result, settings.TELEGRAM_BOT_TOKEN, settings.TELEGRAM_CHAT_ID,
-                                       top=opts["top"], dry_run=opts["dry_run"])
-                except TelegramError as exc:  # diagnoses are already saved; just count it
-                    log.error("gsc_classify_notify_failed", property=prop.site_url, error=str(exc))
-                    self.stderr.write(f"{prop.site_url}: {exc}")
-                    failures += 1
-                else:
-                    log.info("gsc_classify_notified", property=prop.site_url, messages=sent)
+                failures += self._notify(result)
 
         if failures:
             raise CommandError(f"gsc_classify had {failures} failure(s); see the log above.")
+
+    def _notify(self, result: PropertyResult) -> int:
+        site = result.prop.site_url
+        issues = new_issues(result)
+        if not issues:
+            log.info("gsc_classify_nothing_new", property=site)
+            return 0
+        try:
+            sent = post_issues(result, issues, settings.TELEGRAM_BOT_TOKEN, settings.TELEGRAM_CHAT_ID,
+                               on_sent=mark_posted)
+        except TelegramError as exc:  # diagnoses are saved; unposted issues stay new for next run
+            log.error("gsc_classify_notify_failed", property=site, error=str(exc))
+            self.stderr.write(f"{site}: {exc}")
+            return 1
+        log.info("gsc_classify_notified", property=site, issues=len(issues), messages=sent)
+        return 0
 
     def _print(self, result: PropertyResult, top: int, dry_run: bool) -> None:
         w = self.stdout.write

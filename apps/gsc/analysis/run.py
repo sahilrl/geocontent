@@ -38,6 +38,7 @@ class PageResult:
     stats: PageStats
     verdict: Verdict
     gain: float | None = None  # estimated extra clicks in the window if fixed
+    diagnosis_id: int | None = None  # set once saved
 
     @property
     def url(self) -> str:
@@ -202,7 +203,7 @@ def classify_property(prop: GscProperty, start: date, end: date, today: date,
 
 def save_diagnoses(result: PropertyResult) -> int:
     with transaction.atomic():
-        Diagnosis.objects.bulk_create([
+        saved = Diagnosis.objects.bulk_create([
             Diagnosis(
                 page_id=r.stats.page_id, window_start=result.window_start, window_end=result.window_end,
                 bucket=r.verdict.bucket, impressions=r.stats.impressions, clicks=r.stats.clicks,
@@ -211,7 +212,9 @@ def save_diagnoses(result: PropertyResult) -> int:
             )
             for r in result.results
         ])
-    return len(result.results)
+    for r, d in zip(result.results, saved):
+        r.diagnosis_id = d.id  # Postgres and SQLite both return ids from bulk_create
+    return len(saved)
 
 
 def default_window(days: int, today: date, lag_days: int) -> tuple[date, date]:
