@@ -24,16 +24,20 @@ GeoContent reads Google Search Console data, finds pages that underperform, and 
    | Zero impressions, indexed, 90+ days old | Redirect or merge |
    | Two pages competing for one query | Merge |
 
-3. **Draft** the fix with an LLM, using the page's Markdown file and its real search queries.
-4. **Ship** it as a pull request: one commit per page, never straight to `main`.
-5. **Measure** after 28 days against similar pages that weren't changed.
+3. **Report** the diagnosis and the fix to apply to a Telegram chat. Diagnosis is rule-based, no LLM.
+4. **Draft** the fix with an LLM, using the page's Markdown file and its real search queries.
+5. **Ship** it as a pull request: one commit per page, never straight to `main`.
+6. **Measure** after 28 days against similar pages that weren't changed.
 
 ## Status
 
 - [x] Search Console auth and property discovery
 - [x] Page-level performance report in the terminal
+- [x] Daily ingestion of pages, queries and totals into Postgres
+- [x] Page classifier with noise handling for low-traffic sites (snippet, striking, intent mismatch, cannibalization)
+- [x] Diagnosis report posted to Telegram
 - [ ] Map GSC URLs to Hugo content files
-- [ ] Page classifier with noise handling for low-traffic sites
+- [ ] Dead and not-indexed pages (need the Hugo page list and URL Inspection)
 - [ ] Location intent from queries (service + city)
 - [ ] LLM drafts and the pull-request flow
 - [ ] Before/after measurement with control pages
@@ -75,6 +79,43 @@ uv run python scripts/02_page_analytics_data.py sc-domain:example.com --days 28 
 | `--limit` | 25 | Pages to list, `0` for all |
 
 The report shows totals, top pages, CTR by position band and the top countries.
+
+### Daily pipeline
+
+Ingest finalized days for every active property, then diagnose its pages:
+
+```bash
+uv run python manage.py gsc_ingest
+uv run python manage.py gsc_classify --dry-run      # print only
+uv run python manage.py gsc_classify --notify       # save and post to Telegram
+```
+
+| `gsc_classify` option | Default | Description |
+|---|---|---|
+| `--days` | 90 | Window length, ending 3 days ago |
+| `--property` | all active | Limit to one property's `site_url` |
+| `--dry-run` | off | Print the diagnosis, save nothing |
+| `--notify` | off | Post each property's report to Telegram |
+| `--top` | 5 | Pages listed per bucket |
+| `--allow-gaps` | off | Run even if some days in the window weren't ingested |
+
+Each page gets one bucket per run, the first rule that matches:
+
+| Bucket | Rule |
+|---|---|
+| Skipped | Home/about/contact/legal/list pages, a page in its cooldown, a page under 90 days old, or under 100 impressions |
+| Cannibalization | Another page of the site takes a bigger share of a query both rank for (50+ impressions, each page 20%+, both top 30) |
+| Snippet | Page 1, and clicks are below the site's expected CTR by more than chance (z < −2) and by more than 20% |
+| Striking distance | Position 11–30 |
+| Intent mismatch | Position past 30 |
+| Healthy | Everything else |
+
+Expected CTR is the site's own CTR by position, pulled toward a default curve when the site has
+few impressions. Thresholds and target countries come from the property's `Site` row when it has one.
+
+For `--notify`, set `TELEGRAM_BOT_TOKEN` (from @BotFather) and `TELEGRAM_CHAT_ID` in `.env`.
+After applying a fix by hand, set the page's **locked until** date in Django admin so it isn't
+reported again during the cooldown.
 
 ## Stack
 
