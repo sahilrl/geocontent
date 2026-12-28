@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from django.db import connection
 
+from apps.gsc.ingest.rows import ApiRow, GscRow
 from apps.gsc.models import GscProperty, IngestionLog, Page, SearchType, md5
 
 PAGE_SIZE = 25_000          # GSC rowLimit ceiling per request
@@ -35,9 +36,10 @@ def gsc_today() -> date:
     return datetime.now(GSC_TZ).date()
 
 
-def query_all(service, site_url: str, body: dict) -> list[dict]:
+def query_all(service, site_url: str, body: dict) -> list[ApiRow]:
     """Run one Search Analytics query, paging with startRow until the rows run out."""
-    rows, start = [], 0
+    rows: list[ApiRow] = []
+    start = 0
     while True:
         resp = (
             service.searchanalytics()
@@ -49,6 +51,19 @@ def query_all(service, site_url: str, body: dict) -> list[dict]:
         if len(batch) < PAGE_SIZE:
             return rows
         start += PAGE_SIZE
+
+
+def query_rows[R: GscRow](service, site_url: str, body: dict, row_cls: type[R]) -> list[R]:
+    """query_all with `row_cls.DIMENSIONS` as the request's dimensions, parsed into `row_cls`.
+
+    `body` must not set "dimensions": the row class owns them, so the order the API answers in is
+    always the order the parser reads.
+    """
+    if "dimensions" in body:
+        raise ValueError("query_rows sets dimensions from the row class; don't pass them in body")
+    if row_cls.DIMENSIONS:
+        body = {**body, "dimensions": list(row_cls.DIMENSIONS)}
+    return [row_cls.from_api(raw) for raw in query_all(service, site_url, body)]
 
 
 @contextmanager
