@@ -196,6 +196,12 @@ systemd timer in `deploy/` (instructions at the top of the `.service` file), or 
 Services never print and are callable from anywhere (admin, a future task queue), so new entry
 points don't need to go through the command line.
 
+API rows are typed at the boundary. `apps/gsc/ingest/rows.py` has one frozen dataclass per
+request shape, such as `PageRow` or `HourPageRow`. Each class's `DIMENSIONS` tuple is the only
+place its dimension order is defined. `query_rows()` sends those dimensions and parses the answer
+into the same class, so code reads `row.page` instead of `row["keys"][1]`. To add a report, add
+a row class, then call `query_rows(..., YourRow)` in `fetch`.
+
 ## Stack
 
 Python · Django · Google Search Console API · Hugo · git
