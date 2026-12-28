@@ -9,27 +9,28 @@ from datetime import date
 
 from django.utils import timezone
 
-from apps.gsc.ingest.base import Report, query_all
+from apps.gsc.ingest.base import Report, query_rows
+from apps.gsc.ingest.rows import TotalRow
 from apps.gsc.models import DailyTotal, DataState, GscProperty, IngestionLog, SearchType
 
 
-class TotalsReport(Report):
+class TotalsReport(Report[TotalRow]):
     report = IngestionLog.Report.TOTALS
     search_type = SearchType.WEB
 
-    def fetch(self, service, site_url: str, day: date) -> list[dict]:
+    def fetch(self, service, site_url: str, day: date) -> list[TotalRow]:
         iso = day.isoformat()
         # No dimensions + byProperty → a single property-level aggregate row that
         # includes anonymized-query traffic. CTR is not stored: clicks/impressions.
-        return query_all(service, site_url, {
+        return query_rows(service, site_url, {
             "startDate": iso,
             "endDate": iso,
             "type": "web",
             "dataState": "final",
             "aggregationType": "byProperty",
-        })
+        }, TotalRow)
 
-    def persist(self, prop: GscProperty, day: date, rows: list[dict]) -> None:
+    def persist(self, prop: GscProperty, day: date, rows: list[TotalRow]) -> None:
         DailyTotal.objects.filter(
             property=prop, data_date=day, search_type=self.search_type
         ).delete()
@@ -42,9 +43,9 @@ class TotalsReport(Report):
             property=prop,
             data_date=day,
             search_type=self.search_type,
-            clicks=int(agg.get("clicks", 0)),
-            impressions=int(agg.get("impressions", 0)),
-            position=agg.get("position", 0.0),
+            clicks=agg.clicks,
+            impressions=agg.impressions,
+            position=agg.position,
             data_state=DataState.FINAL,
             fetched_at=timezone.now(),
         )

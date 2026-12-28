@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from django.db import connection
 
-from apps.gsc.ingest.rows import ApiRow, GscRow
+from apps.gsc.ingest.rows import ApiRow, DateRow, GscRow
 from apps.gsc.models import GscProperty, IngestionLog, Page, SearchType, md5
 
 PAGE_SIZE = 25_000          # GSC rowLimit ceiling per request
@@ -93,17 +93,16 @@ def ensure_earliest_date(service, prop: GscProperty) -> date | None:
         return prop.earliest_available_date
 
     today = gsc_today()
-    rows = query_all(service, prop.site_url, {
+    rows = query_rows(service, prop.site_url, {
         "startDate": (today - timedelta(days=MAX_LOOKBACK_DAYS)).isoformat(),
         "endDate": (today - timedelta(days=FINAL_LAG_DAYS)).isoformat(),
         "type": "web",
         "dataState": "final",
-        "dimensions": ["date"],
-    })
+    }, DateRow)
     if not rows:
         return None
 
-    earliest = min(date.fromisoformat(row["keys"][0]) for row in rows)
+    earliest = min(row.day for row in rows)
     prop.earliest_available_date = earliest
     prop.save(update_fields=["earliest_available_date", "updated_at"])
     return earliest
@@ -137,16 +136,19 @@ def upsert_pages(prop: GscProperty, urls: set[str]) -> dict[str, int]:
     return {url: id_by_hash[h] for url, h in hashes.items()}
 
 
-class Report(ABC):
-    """One GSC report. Fetch is a pure API read; persist replaces a day's rows in the DB."""
+class Report[R: GscRow](ABC):
+    """One GSC report. Fetch is a pure API read; persist replaces a day's rows in the DB.
+
+    R is the row class the report's query parses into (see apps/gsc/ingest/rows.py).
+    """
 
     report: IngestionLog.Report
     search_type: str = SearchType.WEB
 
     @abstractmethod
-    def fetch(self, service, site_url: str, day: date) -> list[dict]:
-        """Raw GSC rows for a single finalized day."""
+    def fetch(self, service, site_url: str, day: date) -> list[R]:
+        """Parsed GSC rows for a single finalized day."""
 
     @abstractmethod
-    def persist(self, prop: GscProperty, day: date, rows: list[dict]) -> None:
+    def persist(self, prop: GscProperty, day: date, rows: list[R]) -> None:
         """Replace this day's rows for this property with `rows`."""
