@@ -1,14 +1,15 @@
 """The analysis services called directly, without a management command."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from unittest import mock
 
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from apps.gsc.ingest.base import FINAL_LAG_DAYS, GSC_TZ, gsc_today
-from apps.gsc.models import Diagnosis, GscProperty, HourlyRow, IngestionLog, Page, PageTotalRow, SurgeFlag
+from apps.gsc.ingest.base import FINAL_LAG_DAYS, gsc_today
+from apps.gsc.models import Diagnosis, GscProperty, IngestionLog, Page, PageTotalRow, SurgeFlag
 from apps.gsc.notify.telegram import TelegramError
+from apps.gsc.tests.hourly_helpers import add_background, add_hour, local_today
 from apps.gsc.services.diagnose import run_classify, run_surges
 from apps.gsc.services.results import active_properties
 
@@ -58,9 +59,8 @@ class RunClassifyTests(TestCase):
 class RunSurgesTests(TestCase):
     def setUp(self):
         self.prop = GscProperty.objects.create(site_url="sc-domain:x.com", is_active=True)
-        d = gsc_today() - timedelta(days=2)
-        HourlyRow.objects.create(property=self.prop, clicks=14, impressions=15, fetched_at=timezone.now(),
-                                 hour=datetime(d.year, d.month, d.day, 3, tzinfo=GSC_TZ))
+        add_background(self.prop)
+        add_hour(self.prop, local_today() - timedelta(days=2), 3, clicks=14)
 
     def test_flags_saved_and_returned(self):
         r = run_surges(active_properties())

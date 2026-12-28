@@ -4,16 +4,15 @@ removed from the numbers the classifier uses.
 
 Three rules, each run for clicks and for impressions, for the whole property and for each page:
 
-    hour     one hour far above the scope's usual hour (a burst within a single day)
-    repeat   the same hour of the day (±1) dominates the day on 2+ consecutive days
-             (a scheduled bot; ±1 absorbs drift and the PST/PDT switch)
+    hour     an hour far above what's normal for that same hour of day (Poisson-style test)
+    repeat   the day's top hour is unusually full (binomial test) on 2+ consecutive days, at the
+             same hour ±1: a scheduled bot
     day      one day far above normal: the higher of the 7-day and 28-day averages before it
 
-Hourly rules read GSC's hourly data (last ~10 days, Pacific Time hours). The daily rule reads the
-complete, finalized daily data, so it also covers history the hourly data no longer has.
-
-Thresholds are deliberately absolute *and* relative: on sites with a few clicks a day, "5× the
-usual" alone would fire on 1 click, and a fixed minimum alone would ignore what's normal.
+The two hourly rules work on local hours (REPORT_TIME_ZONE) of GSC's hourly data, completed hours
+only, with no fixed minimums: the bar adapts to each page and site (see the constants below and
+detect_hourly). The daily rule reads the complete, finalized daily data (GSC's Pacific days), so
+it also covers history the hourly data no longer has; it keeps absolute minimums.
 """
 
 from dataclasses import dataclass, field
@@ -23,15 +22,8 @@ from apps.gsc.analysis.stats import binom_tail, count_tail
 
 METRICS = ("clicks", "impressions")
 
-# hour: one hour at least HOUR_FACTOR × the scope's average hour, and at least HOUR_MIN.
-HOUR_MIN = {"clicks": 4, "impressions": 25}
-HOUR_FACTOR = 5
-
-# repeat: on each day the top hour holds REPEAT_SHARE of the day and at least REPEAT_MIN,
-# at the same hour (±HOUR_TOLERANCE) on REPEAT_DAYS or more consecutive days.
-REPEAT_MIN = {"clicks": 3, "impressions": 10}
-REPEAT_SHARE = 0.5
-REPEAT_DAYS = 2
+# Hourly rules: see "Probability-based hourly rules" below. HOUR_TOLERANCE: ±1 hour, circular,
+# for a streak's top hour from one day to the next (absorbs drift).
 HOUR_TOLERANCE = 1
 
 # day: one day at least DAILY_FACTOR × normal, and at least DAILY_MIN. Normal is the higher of the
@@ -60,7 +52,6 @@ STREAK_SHARE = 0.4      # streak: the day's top hour holds at least this share o
 STREAK_ALPHA = 0.01     # streak: p-value (× 24, the top hour is picked after looking) below this
 STREAK_DAYS = 2         # streak: this many consecutive concentrated days
 TEST_DAYS = 10          # spikes are tested on the most recent 10 days (GSC serves / revises ~10)
-# HOUR_TOLERANCE (±1 hour, circular) is shared with the streak rule below.
 
 KIND_HOUR, KIND_REPEAT, KIND_DAY = "hour", "repeat", "day"
 
@@ -92,48 +83,6 @@ class Surge:
 def _hour_distance(a: int, b: int) -> int:
     d = abs(a - b) % 24
     return min(d, 24 - d)  # 23:00 and 00:00 are one hour apart
-
-
-def hour_spikes(values: dict[tuple[date, int], int], days: list[date], metric: str) -> list[Surge]:
-    """`values`: {(day, hour): amount} for one scope; `days`: every day in the window."""
-    slots = len(days) * 24
-    total = sum(values.values())
-    found = []
-    for (day, hour), v in sorted(values.items()):
-        baseline = (total - v) / (slots - 1) if slots > 1 else 0.0  # average of the other hours
-        if v >= HOUR_MIN[metric] and v >= HOUR_FACTOR * baseline:
-            found.append(Surge(KIND_HOUR, metric, day, day, hour, v, baseline))
-    return found
-
-
-def repeating_hours(values: dict[tuple[date, int], int], days: list[date], metric: str) -> list[Surge]:
-    dominant = {}  # day -> (hour, amount) when one hour dominates that day
-    for day in days:
-        by_hour = {h: v for (d, h), v in values.items() if d == day and v}
-        if not by_hour:
-            continue
-        hour, v = max(by_hour.items(), key=lambda hv: (hv[1], -hv[0]))
-        if v >= REPEAT_MIN[metric] and v >= REPEAT_SHARE * sum(by_hour.values()):
-            dominant[day] = (hour, v)
-
-    found, streak = [], []
-    for day in sorted(dominant):
-        hour, _ = dominant[day]
-        prev = streak[-1] if streak else None
-        if prev and day - prev == timedelta(days=1) and _hour_distance(dominant[prev][0], hour) <= HOUR_TOLERANCE:
-            streak.append(day)
-            continue
-        found += _streak_surge(streak, dominant, metric)
-        streak = [day]
-    found += _streak_surge(streak, dominant, metric)
-    return found
-
-
-def _streak_surge(streak, dominant, metric) -> list[Surge]:
-    if len(streak) < REPEAT_DAYS:
-        return []
-    value = sum(dominant[d][1] for d in streak)
-    return [Surge(KIND_REPEAT, metric, streak[0], streak[-1], dominant[streak[0]][0], value, 0.0)]
 
 
 def daily_surges(daily: dict[date, int], data_start: date, check_from: date, check_to: date,

@@ -1,6 +1,10 @@
 """
 Run the surge rules for one property: gather hourly and daily numbers per scope (the whole
 property and each page), detect, describe, and save as SurgeFlag rows.
+
+Time zones: the hourly rules work in local hours of settings.REPORT_TIME_ZONE. Stored hours are
+absolute timestamps; they, and GSC's first incomplete hour, are converted here, so the rules
+never see Pacific Time. The daily rule keeps GSC's Pacific days (the finalized daily data).
 """
 
 from collections import defaultdict
@@ -10,14 +14,17 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db.models import Min
+from django.utils import timezone
 
 from apps.gsc.analysis.surges import (
-    KIND_DAY, KIND_HOUR, KIND_REPEAT, METRICS, Surge, daily_surges, hour_spikes, repeating_hours,
+    HISTORY_DAYS, HOUR_TOLERANCE, KIND_DAY, KIND_HOUR, KIND_REPEAT, METRICS, TEST_DAYS, Exclusions,
+    Surge, _hour_distance, daily_surges, detect_hourly,
 )
-from apps.gsc.ingest.base import FINAL_LAG_DAYS, GSC_TZ
-from apps.gsc.models import DailyTotal, GscProperty, HourlyRow, Page, PageTotalRow, SearchType, SurgeFlag
+from apps.gsc.ingest.base import FINAL_LAG_DAYS
+from apps.gsc.models import (
+    DailyTotal, GscProperty, HourlyFetch, HourlyRow, Page, PageTotalRow, SearchType, SurgeFlag,
+)
 
-HOURLY_WINDOW_DAYS = 14  # hourly history judged per run (GSC serves ~10; older stays stored)
 DAILY_CHECK_DAYS = 14    # most recent finalized days checked by the daily rule
 
 
@@ -32,25 +39,58 @@ class Found:
         return self.surge.key(str(self.page_id) if self.page_id else "all")
 
 
-def _hourly(prop: GscProperty, today: date):
-    """{scope page id or None: {metric: {(day, hour): amount}}} and the window's days."""
-    since = today - timedelta(days=HOURLY_WINDOW_DAYS)
-    rows = HourlyRow.objects.filter(
-        property=prop, search_type=SearchType.WEB,
-        hour__gte=datetime(since.year, since.month, since.day, tzinfo=GSC_TZ),
-    ).values_list("page_id", "hour", "clicks", "impressions")
-    series = defaultdict(lambda: {m: {} for m in METRICS})
-    first = None
-    for page_id, hour, clicks, impressions in rows:
-        local = hour.astimezone(GSC_TZ)
-        slot = (local.date(), local.hour)
-        first = min(first or slot[0], slot[0])
-        series[page_id]["clicks"][slot] = clicks
-        series[page_id]["impressions"][slot] = impressions
-    if first is None:
-        return {}, []
-    days = [first + timedelta(days=i) for i in range((today - first).days + 1)]
-    return series, days
+def report_tz() -> ZoneInfo:
+    return ZoneInfo(settings.REPORT_TIME_ZONE)
+
+
+def _slot(at: datetime, tz: ZoneInfo) -> tuple[date, int]:
+    local = at.astimezone(tz)
+    return local.date(), local.hour
+
+
+def _hourly(prop: GscProperty, now: datetime):
+    """Everything detect_hourly needs, in local hours; None when nothing is stored.
+
+    Loads TEST_DAYS + HISTORY_DAYS local days up to the first incomplete hour (GSC's, or the
+    current hour when GSC sent none). In a zone with daylight saving the doubled fall-back hour
+    sums into one slot and the skipped spring-forward hour stays 0.
+    """
+    tz = report_tz()
+    fetch = HourlyFetch.objects.filter(property=prop).first()
+    cutoff_at = (fetch.first_incomplete_hour if fetch and fetch.first_incomplete_hour
+                 else now.replace(minute=0, second=0, microsecond=0))
+    cutoff = _slot(cutoff_at, tz)
+    start_day = cutoff[0] - timedelta(days=TEST_DAYS + HISTORY_DAYS)
+    start = datetime(start_day.year, start_day.month, start_day.day, tzinfo=tz)
+
+    stored = HourlyRow.objects.filter(property=prop, search_type=SearchType.WEB)
+    earliest = stored.aggregate(first=Min("hour"))["first"]
+    if earliest is None:
+        return None
+    first_day = max(start_day, _slot(earliest, tz)[0])
+
+    site = {m: {} for m in METRICS}
+    pages = defaultdict(lambda: {m: {} for m in METRICS})
+    for page_id, hour, clicks, impressions in stored.filter(hour__gte=start, hour__lt=cutoff_at) \
+            .values_list("page_id", "hour", "clicks", "impressions"):
+        series = site if page_id is None else pages[page_id]
+        key = _slot(hour, tz)
+        series["clicks"][key] = series["clicks"].get(key, 0) + clicks
+        series["impressions"][key] = series["impressions"].get(key, 0) + impressions
+
+    page_first_day = {pid: _slot(first, tz)[0] for pid, first in
+                      stored.filter(page__isnull=False).values("page_id").annotate(first=Min("hour"))
+                      .values_list("page_id", "first")}
+
+    excl = Exclusions()
+    for page_id, kind, metric, first, last, hour in SurgeFlag.objects.filter(
+            property=prop, kind__in=[KIND_HOUR, KIND_REPEAT], last_date__gte=start_day,
+    ).values_list("page_id", "kind", "metric", "first_date", "last_date", "hour"):
+        if kind == KIND_REPEAT:
+            excl.day_set(page_id, metric).update(first + timedelta(days=i) for i in range((last - first).days + 1))
+        else:
+            excl.cell_set(page_id, metric).add((first, hour))
+    return site, dict(pages), first_day, cutoff, page_first_day, excl
 
 
 def _daily(prop: GscProperty):
@@ -74,13 +114,13 @@ def _daily(prop: GscProperty):
     return out
 
 
-def detect_property(prop: GscProperty, today: date) -> list[Found]:
+def detect_property(prop: GscProperty, today: date, now: datetime | None = None) -> list[Found]:
+    """`today`: GSC's (Pacific) date, for the daily rule. `now`: for the hourly cutoff fallback."""
     found = []
-    series, days = _hourly(prop, today)
-    for page_id, by_metric in series.items():
-        for metric, values in by_metric.items():
-            for s in hour_spikes(values, days, metric) + repeating_hours(values, days, metric):
-                found.append((page_id, s))
+    hourly = _hourly(prop, now or timezone.now())
+    if hourly:
+        site, pages, first_day, cutoff, page_first_day, excl = hourly
+        found += detect_hourly(site, pages, first_day, cutoff, page_first_day=page_first_day, excluded=excl)
 
     last_final = today - timedelta(days=FINAL_LAG_DAYS)
     for page_id, (by_metric, start) in _daily(prop).items():
@@ -94,7 +134,12 @@ def detect_property(prop: GscProperty, today: date) -> list[Found]:
 
 
 def save_flags(prop: GscProperty, found: list[Found]) -> list[SurgeFlag]:
-    """Upsert by key; a re-detected surge updates its row and keeps its posted state."""
+    """Upsert by key; a re-detected surge updates its row and keeps its posted state.
+
+    Flags are never deleted (one a later run doesn't find again keeps its row and posted state).
+    A new flag for the same event moved between the site and one page takes the posted state of
+    the flag it replaces, so a slightly different later result isn't posted twice.
+    """
     flags = []
     for f in found:
         s = f.surge
@@ -108,20 +153,39 @@ def save_flags(prop: GscProperty, found: list[Found]) -> list[SurgeFlag]:
             ).order_by("first_date").first()
             if earlier:
                 key, first = earlier.key, min(earlier.first_date, s.first_date)
-        flag, _ = SurgeFlag.objects.update_or_create(key=key, defaults=dict(
+        flag, created = SurgeFlag.objects.update_or_create(key=key, defaults=dict(
             property=prop, page_id=f.page_id, kind=s.kind, metric=s.metric, first_date=first,
             last_date=s.last_date, hour=s.hour, value=s.value, baseline=s.baseline,
         ))
+        if created and flag.notified_at is None and s.kind in (KIND_HOUR, KIND_REPEAT):
+            posted = _posted_counterpart(prop, flag)
+            if posted:
+                flag.notified_at = posted.notified_at
+                flag.save(update_fields=["notified_at", "updated_at"])
         flags.append(flag)
     return flags
 
 
+def _posted_counterpart(prop: GscProperty, flag: SurgeFlag) -> SurgeFlag | None:
+    """An already-posted flag for the same event at the other level (site vs a page).
+
+    Spikes: same kind, metric, day and hour. Streaks: overlapping days, top hour within ±1. Two
+    different pages never match: those are separate events.
+    """
+    other = SurgeFlag.objects.filter(property=prop, kind=flag.kind, metric=flag.metric,
+                                     notified_at__isnull=False).exclude(pk=flag.pk)
+    other = other.exclude(page__isnull=True) if flag.page_id is None else other.filter(page__isnull=True)
+    if flag.kind == KIND_HOUR:
+        return other.filter(first_date=flag.first_date, hour=flag.hour).first()
+    for cand in other.filter(first_date__lte=flag.last_date, last_date__gte=flag.first_date):
+        if _hour_distance(cand.hour, flag.hour) <= HOUR_TOLERANCE:
+            return cand
+    return None
+
+
 def format_hour(day: date, hour: int) -> str:
-    """A Pacific Time hour shown in REPORT_TIME_ZONE when set."""
-    pt = datetime(day.year, day.month, day.day, hour, tzinfo=GSC_TZ)
-    if settings.REPORT_TIME_ZONE:
-        return f"{pt.astimezone(ZoneInfo(settings.REPORT_TIME_ZONE)):%H:%M} {settings.REPORT_TIME_ZONE}"
-    return f"{pt:%H:%M} Pacific time"
+    """A local hour of day (REPORT_TIME_ZONE), already in that zone: shown with the zone's name."""
+    return f"{hour:02d}:00 {settings.REPORT_TIME_ZONE}"
 
 
 def describe(kind: str, metric: str, first: date, last: date, hour: int | None, value: int,
@@ -129,7 +193,7 @@ def describe(kind: str, metric: str, first: date, last: date, hour: int | None, 
     """One line a person can act on, for the terminal and Telegram."""
     if kind == KIND_HOUR:
         return (f"{value:,} {metric} in the hour from {format_hour(first, hour)} on {first}, "
-                f"vs about {baseline:.1f} in a usual hour")
+                f"expected about {baseline:.1f} at that hour")
     if kind == KIND_DAY:
         return f"{value:,} {metric} on {first}, vs about {baseline:.1f} on a normal day before it"
     days = (last - first).days + 1
