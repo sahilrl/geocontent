@@ -3,7 +3,7 @@ from django.db.models import Q
 
 from .base import GscProperty, Page, SearchType
 
-__all__ = ["HourlyRow"]
+__all__ = ["HourlyFetch", "HourlyRow"]
 
 
 class HourlyRow(models.Model):
@@ -34,3 +34,24 @@ class HourlyRow(models.Model):
                                     condition=Q(page__isnull=False), name="uq_gsch_page_hour"),
         ]
         indexes = [models.Index(fields=["property", "hour"], name="ix_gsch_property_hour")]
+
+
+class HourlyFetch(models.Model):
+    """The latest hourly fetch per property: where GSC's still-incomplete hours begin.
+
+    GSC's hourly_all data includes hours it is still collecting. Those rows are stored (the next
+    fetch replaces them), but the surge rules must only judge hours before `first_incomplete_hour`.
+    """
+
+    property = models.OneToOneField(GscProperty, on_delete=models.CASCADE, related_name="hourly_fetch")
+    first_incomplete_hour = models.DateTimeField(
+        null=True, blank=True,
+        help_text="GSC's metadata.firstIncompleteHour: this hour and later ones are still partial.",
+    )
+    fetched_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "gsc_hourly_fetch"
+
+    def __str__(self):
+        return f"{self.property} · incomplete from {self.first_incomplete_hour}"

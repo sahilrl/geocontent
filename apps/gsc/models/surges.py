@@ -25,7 +25,7 @@ class SurgeFlag(models.Model):
     metric = models.CharField(max_length=12)  # clicks / impressions
     first_date = models.DateField()
     last_date = models.DateField()
-    hour = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Hour of day, Pacific Time.")
+    hour = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Hour of day in REPORT_TIME_ZONE.")
     value = models.IntegerField()
     baseline = models.FloatField()
     detected_at = models.DateTimeField(auto_now_add=True)

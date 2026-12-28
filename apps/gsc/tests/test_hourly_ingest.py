@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from apps.gsc.ingest.base import GSC_TZ, gsc_today
 from apps.gsc.ingest.hourly import persist_hourly
-from apps.gsc.models import GscProperty, HourlyRow, Page
+from apps.gsc.models import GscProperty, HourlyFetch, HourlyRow, Page
 
 
 def iso(day, hour):
@@ -24,8 +24,9 @@ def page(day, hour, url, clicks, impressions):
 
 
 class FakeGSC:
-    def __init__(self, totals=(), pages=(), fail=False):
+    def __init__(self, totals=(), pages=(), fail=False, incomplete=None):
         self.totals, self.pages, self.fail = list(totals), list(pages), fail
+        self.incomplete = incomplete  # metadata.firstIncompleteHour, sent on hour-only queries
         self.bodies = []
 
     def searchanalytics(self):
@@ -41,7 +42,12 @@ class FakeGSC:
             raise RuntimeError("boom")
         if self._body.get("startRow", 0) > 0:
             return {"rows": []}
-        return {"rows": self.totals if self._body["dimensions"] == ["hour"] else self.pages}
+        if self._body["dimensions"] == ["hour"]:
+            resp = {"rows": self.totals}
+            if self.incomplete:
+                resp["metadata"] = {"firstIncompleteHour": self.incomplete}
+            return resp
+        return {"rows": self.pages}
 
 
 class HourlyIngestTests(TestCase):
@@ -90,3 +96,21 @@ class HourlyIngestTests(TestCase):
         with self.assertRaisesMessage(CommandError, "1 property"):
             self.run_cmd(FakeGSC(fail=True))
         self.assertEqual(Page.objects.count(), 0)
+
+    def test_first_incomplete_hour_is_stored(self):
+        d = self.today - timedelta(days=1)
+        self.run_cmd(FakeGSC([total(d, 9, 3, 20)], incomplete=iso(self.today, 5)))
+        fetch = HourlyFetch.objects.get(property=self.prop)
+        self.assertEqual(fetch.first_incomplete_hour,
+                         datetime(self.today.year, self.today.month, self.today.day, 5, tzinfo=GSC_TZ))
+
+        self.run_cmd(FakeGSC([total(d, 9, 3, 20)], incomplete=iso(self.today, 7)))  # later run moves it
+        fetch.refresh_from_db()
+        self.assertEqual(fetch.first_incomplete_hour.astimezone(GSC_TZ).hour, 7)
+        self.assertEqual(HourlyFetch.objects.count(), 1)
+
+    def test_missing_metadata_stores_none(self):
+        d = self.today - timedelta(days=1)
+        self.run_cmd(FakeGSC([total(d, 9, 3, 20)]))
+        self.assertIsNone(HourlyFetch.objects.get(property=self.prop).first_incomplete_hour)
+
