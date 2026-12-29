@@ -47,6 +47,8 @@ PRIOR_DAYS = 2          # imaginary days pulling λ toward the scope's (and a pa
 # false flags per property-run on bot-free traffic vs ≤ 0.4 nominal).
 FAMILY_ALPHA = 0.05     # spike: chance of any false alarm in one day's tests (Bonferroni)
 SPIKE_FACTOR = 3        # spike: value must also be at least this × λ
+MATERIAL_PERCENTILE = 0.99  # spike: value must also exceed this percentile of ordinary hours with
+                            # traffic in the history (pages: all page-hours; site: site-hours)
 SITE_PAGE_SHARE = 0.5   # site flag only if no single page holds more than this share of the extra
 STREAK_SHARE = 0.4      # streak: the day's top hour holds at least this share of the day
 STREAK_ALPHA = 0.01     # streak: p-value (× 24, the top hour is picked after looking) below this
@@ -66,6 +68,7 @@ class Surge:
     value: int            # the surging amount (for "repeat": summed over the streak)
     baseline: float       # what was normal: λ for an hour, the average day for "day"; 0 for "repeat"
     p_value: float | None = None  # spike: tail probability at λ; streak: the weakest day's (× 24)
+    floor: float | None = None    # spike: the MATERIAL_PERCENTILE floor it had to exceed
 
     @property
     def days(self) -> int:
@@ -142,7 +145,7 @@ class _Model:
                  page_first_day: dict[int, date], excl: Exclusions):
         self.site, self.pages, self.first_day = site, pages, first_day
         self.page_first_day, self.excl = page_first_day, excl
-        self._cache = {}
+        self._cache, self._floors = {}, {}
 
     def series(self, scope, metric) -> Series:
         return self.site[metric] if scope is None else self.pages[scope][metric]
@@ -195,6 +198,30 @@ class _Model:
     def forget(self, d: date) -> None:
         """Drop cached expectations for days after d (new exclusions change their history)."""
         self._cache = {k: v for k, v in self._cache.items() if k[2] <= d}
+        self._floors = {k: v for k, v in self._floors.items() if k[2] <= d}
+
+    def floor(self, is_site: bool, metric: str, d: date) -> float:
+        """MATERIAL_PERCENTILE of ordinary hours with traffic in d's history: site-hours for the
+        site, every page's page-hours for pages. Zero-traffic hours, streak days and flagged hours
+        are left out."""
+        key = (is_site, metric, d)
+        if key not in self._floors:
+            hist = self.history(d)
+            values = []
+            for scope in ([None] if is_site else list(self.pages)):
+                days, cells = self.excl.day_set(scope, metric), self.excl.cell_set(scope, metric)
+                series = self.series(scope, metric)
+                for x in hist:
+                    if x in days:
+                        continue
+                    for h in range(24):
+                        if (x, h) in cells:
+                            continue
+                        v = series.get((x, h), 0)
+                        if v > 0:
+                            values.append(v)
+            self._floors[key] = _percentile(values, MATERIAL_PERCENTILE)
+        return self._floors[key]
 
     def page_dominates(self, metric, d: date, h: int) -> bool:
         """True if one page holds more than SITE_PAGE_SHARE of the site's extra traffic at (d, h)."""
@@ -209,6 +236,17 @@ class _Model:
             if page and self.pages[page_id][metric].get((d, h), 0) - page.lam[h] > SITE_PAGE_SHARE * extra:
                 return True
         return False
+
+
+def _percentile(values: list[int], q: float) -> float:
+    """Linear interpolation between closest ranks (numpy's default); 0 for no values."""
+    if not values:
+        return 0.0
+    values = sorted(values)
+    pos = q * (len(values) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(values) - 1)
+    return values[lo] + (values[hi] - values[lo]) * (pos - lo)
 
 
 def _expected(kept: dict[int, list[int]], prior: float) -> Expected:
@@ -342,6 +380,9 @@ def detect_hourly(site: dict[str, Series], pages: dict[int, dict[str, Series]], 
                     lam, v = exp_.lam[h], model.series(scope, metric).get((d, h), 0)
                     if v < SPIKE_FACTOR * lam:
                         continue
+                    floor = model.floor(scope is None, metric, d)
+                    if v <= floor:  # not above what ordinary hours reach: not material
+                        continue
                     p = count_tail(v, lam, exp_.dispersion[h])
                     if p >= alpha:
                         continue
@@ -349,6 +390,6 @@ def detect_hourly(site: dict[str, Series], pages: dict[int, dict[str, Series]], 
                         continue
                     excl.cell_set(scope, metric).add((d, h))
                     if d >= test_from:
-                        found.append((scope, Surge(KIND_HOUR, metric, d, d, h, v, lam, p)))
+                        found.append((scope, Surge(KIND_HOUR, metric, d, d, h, v, lam, p, floor)))
         model.forget(d)
     return found
