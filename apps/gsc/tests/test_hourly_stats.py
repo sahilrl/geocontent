@@ -11,7 +11,12 @@ from math import exp
 
 from django.test import SimpleTestCase
 
-from apps.gsc.analysis.surges import KIND_HOUR, KIND_REPEAT, METRICS, Exclusions, detect_hourly
+from math import floor as round_down
+
+from apps.gsc.analysis.stats import count_tail
+from apps.gsc.analysis.surges import (
+    KIND_HOUR, KIND_REPEAT, MATERIAL_PERCENTILE, METRICS, Exclusions, _Model, _percentile, detect_hourly,
+)
 
 D0 = date(2026, 11, 20)
 N_DAYS = 16
@@ -242,3 +247,69 @@ class StreakTests(SimpleTestCase):
             streak = s
             flagged |= {s.first_date + timedelta(days=i) for i in range(s.days)}
         self.assertEqual(streak.last_date, bot[-1])
+
+
+class MaterialityFloorTests(SimpleTestCase):
+    """A spike must also beat the MATERIAL_PERCENTILE of ordinary hours with traffic."""
+
+    def model(self, pages, excl=None):
+        return _Model(site_of(pages), pages, D0, {pid: D0 for pid in pages}, excl or Exclusions())
+
+    def test_at_or_below_the_floor_is_not_flagged_just_above_is(self):
+        pages = background(night=0)
+        for d in DAYS[:-1]:  # page 9: one impression a day at 14:00, so its 03:00 is near-empty
+            add(pages, 9, "impressions", d, 14, 1)
+        floor = self.model(pages).floor(False, "impressions", DAYS[-1])
+        at_or_below = round_down(floor)  # the largest whole count not above the floor
+        quiet = (9, "impressions", DAYS[-1], 3)
+
+        expected = self.model(pages).expect(9, "impressions", DAYS[-1])
+        alpha = 0.05 / ((1 + len(pages)) * len(METRICS) * 24)
+        self.assertLess(count_tail(at_or_below, expected.lam[3], expected.dispersion[3]), alpha)
+        self.assertGreaterEqual(at_or_below, 3 * expected.lam[3])  # so only the floor holds it back
+
+        add(pages, 9, "impressions", DAYS[-1], 3, at_or_below)
+        self.assertNotIn(quiet, spikes(detect(pages)))
+
+        add(pages, 9, "impressions", DAYS[-1], 3, 1)  # one more: now just above the floor
+        found = [s for p, s in detect(pages) if (p, s.metric, s.first_date, s.hour) == quiet]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].floor, floor)
+        self.assertGreater(found[0].value, floor)
+
+    def test_zero_traffic_hours_dont_count(self):
+        pages = background()
+        site = site_of(pages)
+        model = self.model(pages)
+        hist = model.history(DAYS[-1])
+        for metric in METRICS:
+            site_hours = [site[metric].get((d, h), 0) for d in hist for h in range(24)]
+            page_hours = [series[metric].get((d, h), 0) for series in pages.values() for d in hist for h in range(24)]
+            self.assertIn(0, site_hours + page_hours)  # quiet hours exist…
+            with self.subTest(metric=metric):  # …but only hours with traffic set the floors
+                self.assertEqual(model.floor(True, metric, DAYS[-1]),
+                                 _percentile([v for v in site_hours if v], MATERIAL_PERCENTILE))
+                self.assertEqual(model.floor(False, metric, DAYS[-1]),
+                                 _percentile([v for v in page_hours if v], MATERIAL_PERCENTILE))
+
+    def test_streak_days_and_flagged_hours_are_left_out(self):
+        pages = background()
+        bot_day, bot_cell = DAYS[-3], (DAYS[-5], 4)
+        for h in range(24):
+            add(pages, 2, "impressions", bot_day, h, 50)  # a bot day on page 2
+        add(pages, 5, "impressions", *bot_cell, 60)       # a flagged hour on page 5
+        add(pages, 5, "impressions", DAYS[-5], 5, 60)     # and an unflagged one of the same size
+        d = DAYS[-1]
+
+        raw = self.model(pages).floor(False, "impressions", d)
+        excl = Exclusions(days={(2, "impressions"): {bot_day}}, cells={(5, "impressions"): {bot_cell}})
+        clean = self.model(pages, excl).floor(False, "impressions", d)
+
+        pages_clean = {pid: {m: dict(series[m]) for m in METRICS} for pid, series in pages.items()}
+        for h in range(24):
+            del pages_clean[2]["impressions"][(bot_day, h)]
+        del pages_clean[5]["impressions"][bot_cell]
+        expected = self.model(pages_clean).floor(False, "impressions", d)
+        self.assertEqual(clean, expected)  # exactly as if those hours had never happened
+        self.assertLess(clean, raw)
+

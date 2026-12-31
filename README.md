@@ -148,7 +148,7 @@ Each rule runs for clicks and impressions, for the whole site and for every page
 
 | Flag | Rule |
 |---|---|
-| Surge in one hour | The hour is very unlikely given that same hour on the previous 14 days (a Poisson-style test, widened for bursty impressions), corrected for the number of hours tested that day, and at least 3× the expected rate. No fixed minimums. |
+| Surge in one hour | The hour is very unlikely given that same hour on the previous 14 days (a Poisson-style test, widened for bursty impressions), corrected for the number of hours tested that day, at least 3× the expected rate, and above the 99th percentile of ordinary hours with traffic in the history (page-hours for pages, site-hours for the site). No fixed minimums. |
 | Same hour on consecutive days | The day's top hour holds at least 40% of the day and that share is very unlikely for the hour (binomial test), at the same hour ±1 on 2+ days in a row |
 | Surge over a whole day | A finalized day at least 3× normal (the higher of the 7-day and 28-day averages before it, so steady growth isn't flagged), and at least 5 clicks / 100 impressions |
 
@@ -164,8 +164,9 @@ on the way in. Each flag is posted once, and is never deleted or posted again wh
 finds it slightly differently. A run with nothing new sends nothing. Flags are listed in Django
 admin.
 
-Known limit: a page that almost never gets traffic has an expected rate close to 0, so a few
-impressions or 2 clicks in one hour can be flagged.
+The percentile floor keeps tiny hours on quiet pages from being flagged just because the
+expected rate there is near 0. For clicks it is usually 1 (most hours with a click have
+exactly one), so 2 clicks in a normally empty hour can still be flagged.
 
 ## Production
 
