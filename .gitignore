@@ -284,3 +284,6 @@ openssl.cnf
 
 # collectstatic output
 staticfiles/
+
+# local scratch files
+tmp/
