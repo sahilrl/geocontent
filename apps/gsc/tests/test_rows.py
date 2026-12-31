@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from django.test import SimpleTestCase
 
-from apps.gsc.ingest.base import query_rows
+from apps.gsc.ingest.base import query_rows, query_rows_with_metadata
 from apps.gsc.ingest.rows import (
     DateRow, HourPageRow, HourRow, PageCountryDeviceRow, PageQueryCountryRow, PageRow, TotalRow,
 )
@@ -11,8 +11,8 @@ from apps.gsc.ingest.rows import (
 class FakeGSC:
     """Returns `rows` for any query and records the request bodies."""
 
-    def __init__(self, rows):
-        self.rows, self.bodies = rows, []
+    def __init__(self, rows, metadata=None):
+        self.rows, self.metadata, self.bodies = rows, metadata, []
 
     def searchanalytics(self):
         return self
@@ -22,7 +22,10 @@ class FakeGSC:
         return self
 
     def execute(self, num_retries=0):
-        return {"rows": self.rows}
+        resp = {"rows": self.rows}
+        if self.metadata:
+            resp["metadata"] = self.metadata
+        return resp
 
 
 class FromApiTests(SimpleTestCase):
@@ -86,3 +89,10 @@ class QueryRowsTests(SimpleTestCase):
     def test_refuses_dimensions_in_body(self):
         with self.assertRaises(ValueError):
             query_rows(FakeGSC([]), "sc-domain:a", {"dimensions": ["page"]}, PageRow)
+
+    def test_with_metadata_returns_gsc_metadata(self):
+        meta = {"firstIncompleteHour": "2026-12-27T20:00:00-08:00"}
+        rows, got = query_rows_with_metadata(FakeGSC([], meta), "sc-domain:a", {"type": "web"}, HourRow)
+        self.assertEqual((rows, got), ([], meta))
+        self.assertEqual(query_rows_with_metadata(FakeGSC([]), "sc-domain:a", {}, HourRow)[1], {})
+

@@ -36,9 +36,14 @@ def gsc_today() -> date:
     return datetime.now(GSC_TZ).date()
 
 
-def query_all(service, site_url: str, body: dict) -> list[ApiRow]:
-    """Run one Search Analytics query, paging with startRow until the rows run out."""
+def query_all_with_metadata(service, site_url: str, body: dict) -> tuple[list[ApiRow], dict]:
+    """Run one Search Analytics query, paging with startRow until the rows run out.
+
+    Also returns the first page's `metadata` (e.g. `firstIncompleteHour` for hourly_all queries
+    grouped by hour), or {} when GSC sends none.
+    """
     rows: list[ApiRow] = []
+    metadata: dict | None = None
     start = 0
     while True:
         resp = (
@@ -46,15 +51,23 @@ def query_all(service, site_url: str, body: dict) -> list[ApiRow]:
             .query(siteUrl=site_url, body={**body, "rowLimit": PAGE_SIZE, "startRow": start})
             .execute(num_retries=5)
         )
+        if metadata is None:
+            metadata = resp.get("metadata") or {}
         batch = resp.get("rows", [])
         rows.extend(batch)
         if len(batch) < PAGE_SIZE:
-            return rows
+            return rows, metadata
         start += PAGE_SIZE
 
 
-def query_rows[R: GscRow](service, site_url: str, body: dict, row_cls: type[R]) -> list[R]:
-    """query_all with `row_cls.DIMENSIONS` as the request's dimensions, parsed into `row_cls`.
+def query_all(service, site_url: str, body: dict) -> list[ApiRow]:
+    """Run one Search Analytics query, paging with startRow until the rows run out."""
+    return query_all_with_metadata(service, site_url, body)[0]
+
+
+def query_rows_with_metadata[R: GscRow](service, site_url: str, body: dict,
+                                        row_cls: type[R]) -> tuple[list[R], dict]:
+    """query_all_with_metadata with `row_cls.DIMENSIONS` as the request's dimensions, parsed.
 
     `body` must not set "dimensions": the row class owns them, so the order the API answers in is
     always the order the parser reads.
@@ -63,7 +76,13 @@ def query_rows[R: GscRow](service, site_url: str, body: dict, row_cls: type[R]) 
         raise ValueError("query_rows sets dimensions from the row class; don't pass them in body")
     if row_cls.DIMENSIONS:
         body = {**body, "dimensions": list(row_cls.DIMENSIONS)}
-    return [row_cls.from_api(raw) for raw in query_all(service, site_url, body)]
+    raw, metadata = query_all_with_metadata(service, site_url, body)
+    return [row_cls.from_api(r) for r in raw], metadata
+
+
+def query_rows[R: GscRow](service, site_url: str, body: dict, row_cls: type[R]) -> list[R]:
+    """query_all with `row_cls.DIMENSIONS` as the request's dimensions, parsed into `row_cls`."""
+    return query_rows_with_metadata(service, site_url, body, row_cls)[0]
 
 
 @contextmanager

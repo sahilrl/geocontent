@@ -1,14 +1,13 @@
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from io import StringIO
 from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
-from django.utils import timezone
 
-from apps.gsc.ingest.base import GSC_TZ, gsc_today
 from apps.gsc.models import GscProperty, HourlyRow, Page, SurgeFlag
+from apps.gsc.tests.hourly_helpers import add_background, add_hour, local_today
 from apps.gsc.notify.surges import format_flags
 from apps.gsc.notify.telegram import TelegramError
 
@@ -18,11 +17,9 @@ SEND = "apps.gsc.notify.surges.send_message"
 @override_settings(TELEGRAM_BOT_TOKEN="123:SECRET", TELEGRAM_CHAT_ID="42")
 class SurgeNotifyTests(TestCase):
     def setUp(self):
-        self.today = gsc_today()
         self.prop = GscProperty.objects.create(site_url="sc-domain:x.com", is_active=True)
-        d = self.today - timedelta(days=2)
-        HourlyRow.objects.create(property=self.prop, clicks=14, impressions=15, fetched_at=timezone.now(),
-                                 hour=datetime(d.year, d.month, d.day, 3, tzinfo=GSC_TZ))
+        add_background(self.prop)  # a week of quiet history, so 03:00 has a known normal
+        add_hour(self.prop, local_today() - timedelta(days=2), 3, clicks=14)
 
     def run_cmd(self, **opts):
         call_command("gsc_surges", stdout=StringIO(), stderr=StringIO(), **opts)
@@ -35,7 +32,7 @@ class SurgeNotifyTests(TestCase):
         text = send.call_args.args[2]
         self.assertIn("1 suspicious surge", text)
         self.assertIn("whole site", text)
-        self.assertIn("14 clicks in the hour from 03:00", text)
+        self.assertIn("14 clicks in the hour from 03:00 America/Guayaquil", text)
         self.assertTrue(SurgeFlag.objects.get().notified_at)
 
     def test_nothing_new_sends_nothing(self):

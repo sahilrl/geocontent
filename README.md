@@ -139,7 +139,7 @@ Bots can inflate clicks and impressions, often in a burst at one hour or at the 
 day. `gsc_surges` flags them. It only flags: nothing is removed from the numbers.
 
 ```bash
-uv run python manage.py gsc_ingest_hourly        # last ~10 days of hours; GSC drops older ones
+uv run python manage.py gsc_ingest_hourly        # last ~10 days of hours (GSC drops older ones)
 uv run python manage.py gsc_surges --dry-run     # print only
 uv run python manage.py gsc_surges --notify      # save and post new flags to Telegram
 ```
@@ -148,13 +148,24 @@ Each rule runs for clicks and impressions, for the whole site and for every page
 
 | Flag | Rule |
 |---|---|
-| Surge in one hour | An hour at least 5× the usual hour, and at least 4 clicks / 25 impressions |
-| Same hour on consecutive days | The day's top hour holds half the day (and at least 3 clicks / 10 impressions), at the same hour ±1 on 2+ days in a row |
+| Surge in one hour | The hour is very unlikely given that same hour on the previous 14 days (a Poisson-style test, widened for bursty impressions), corrected for the number of hours tested that day, and at least 3× the expected rate. No fixed minimums. |
+| Same hour on consecutive days | The day's top hour holds at least 40% of the day and that share is very unlikely for the hour (binomial test), at the same hour ±1 on 2+ days in a row |
 | Surge over a whole day | A finalized day at least 3× normal (the higher of the 7-day and 28-day averages before it, so steady growth isn't flagged), and at least 5 clicks / 100 impressions |
 
-GSC serves hourly data for about 10 days, in Pacific Time. Set `REPORT_TIME_ZONE` in `.env`
-(for example `America/Guayaquil`) to show hours in the site's own time. Each flag is posted
-once; a run with nothing new sends nothing. Flags are listed in Django admin.
+The hourly rules only judge completed hours: GSC's first incomplete hour is stored with each
+hourly fetch. A site flag appears only when no single page carries most of the extra traffic;
+otherwise the page is flagged. Hours already flagged and streak days are left out of later
+baselines, so a bot that keeps running doesn't become "normal". All the numbers are constants
+at the top of `apps/gsc/analysis/surges.py`.
+
+Hours are grouped and shown in `REPORT_TIME_ZONE` (default `America/Guayaquil`; set it in `.env`
+for another site), so "03:00" means 03:00 where the business is. GSC's Pacific Time is converted
+on the way in. Each flag is posted once, and is never deleted or posted again when a later run
+finds it slightly differently. A run with nothing new sends nothing. Flags are listed in Django
+admin.
+
+Known limit: a page that almost never gets traffic has an expected rate close to 0, so a few
+impressions or 2 clicks in one hour can be flagged.
 
 ## Production
 

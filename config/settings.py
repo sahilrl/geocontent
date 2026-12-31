@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+from zoneinfo import ZoneInfo
 import environ
 import structlog
 from pathlib import Path
@@ -164,9 +165,10 @@ GSC_SA_KEY_PATH=env.str("GSC_SA_KEY_PATH", default="")
 TELEGRAM_BOT_TOKEN = env.str("TELEGRAM_BOT_TOKEN", default="")
 TELEGRAM_CHAT_ID = env.str("TELEGRAM_CHAT_ID", default="")
 
-# Time zone for hours in surge reports, e.g. America/Guayaquil. GSC reports in Pacific Time;
-# empty shows Pacific Time.
-REPORT_TIME_ZONE = env.str("REPORT_TIME_ZONE", default="")
+# The business's time zone. Hourly surge rules group hours by it (so "3 a.m." is local 3 a.m.)
+# and reports show times in it. GSC's Pacific Time is converted at the API edge.
+REPORT_TIME_ZONE = env.str("REPORT_TIME_ZONE", default="America/Guayaquil")
+ZoneInfo(REPORT_TIME_ZONE)  # fail at startup on a typo, not mid-run
 
 
 # Logging (structlog): human-readable console in DEBUG, JSON otherwise.
